@@ -1,0 +1,223 @@
+// Package plan gives each image and each test a hash of everything that it depends on, and explains
+// why two hashes differ.
+package plan
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+
+	"fcuny.net/otary/internal/containerfile"
+	"fcuny.net/otary/internal/gittree"
+)
+
+// version is part of every hash. Change it when the same input has to give another hash.
+const version = "otary plan 1"
+
+// The kinds of input.
+const (
+	kindArg          = "arg"
+	kindInstructions = "containerfile"
+	kindFile         = "file"
+	kindImage        = "image"
+)
+
+// Input is one thing that an image or a test depends on.
+type Input struct{ Kind, Name string }
+
+// Node is an image or a test.
+type Node struct {
+	Name     string // image.NAME or test.NAME
+	Inputs   map[Input]string
+	Hash     string
+	Unpinned []string // what can change without changing the hash
+}
+
+// Graph has the images and the tests of one version of the repository.
+type Graph struct {
+	Nodes  map[string]*Node
+	Errors map[string]error // the nodes that can't be read, in a graph from NewPartial
+
+	tree   *gittree.Tree
+	config *Config
+}
+
+// New reads all the images and the tests. It fails if it can't read one of them.
+func New(tree *gittree.Tree, config *Config) (*Graph, error) {
+	g := NewPartial(tree, config)
+	for _, name := range config.order {
+		if err := g.Errors[name]; err != nil {
+			return nil, err
+		}
+	}
+	return g, nil
+}
+
+// NewPartial is New for the older of two versions. Nothing can match a node that it can't read.
+func NewPartial(tree *gittree.Tree, config *Config) *Graph {
+	g := &Graph{Nodes: map[string]*Node{}, Errors: map[string]error{}, tree: tree, config: config}
+	for _, name := range config.order {
+		_, _ = g.node(name, nil) // Errors has it
+	}
+	return g
+}
+
+// node returns an image or a test, after the images that it needs. parents are the ones that need it.
+func (g *Graph) node(name string, parents []string) (*Node, error) {
+	if n, ok := g.Nodes[name]; ok {
+		return n, nil
+	}
+	if err, ok := g.Errors[name]; ok {
+		return nil, err
+	}
+	if slices.Contains(parents, name) {
+		return nil, fmt.Errorf("%s needs itself: %s", name, strings.Join(append(parents, name), " > "))
+	}
+	n := &Node{Name: name, Inputs: map[Input]string{}}
+	needs, err := g.read(n)
+	for _, image := range needs {
+		if err != nil {
+			break
+		}
+		var dep *Node
+		if dep, err = g.node(imagePrefix+image, append(parents, name)); err == nil {
+			n.Inputs[Input{kindImage, image}] = dep.Hash
+		}
+	}
+	if err != nil {
+		g.Errors[name] = err
+		return nil, err
+	}
+	n.Hash = hash(n.Inputs)
+	g.Nodes[name] = n
+	return n, nil
+}
+
+// read adds what the node depends on, and returns the images that it needs.
+func (g *Graph) read(n *Node) (needs []string, err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("%s: %w", n.Name, err)
+		}
+	}()
+	name, isImage := strings.CutPrefix(n.Name, imagePrefix)
+	if !isImage {
+		test := g.config.Tests[strings.TrimPrefix(name, "test.")]
+		for _, f := range test.Files {
+			if err := g.files(n, f); err != nil {
+				return nil, err
+			}
+		}
+		return test.Images, nil
+	}
+
+	image := g.config.Images[name]
+	file := path.Join(image.Context, "Containerfile")
+	text, err := g.tree.Read(file)
+	if err != nil {
+		return nil, err
+	}
+	reads, err := containerfile.Read(text, containerfile.Options{
+		Target: image.Target, Args: image.Args, ReleaseArgs: image.ReleaseArgs,
+		Contexts: slices.Collect(maps.Keys(image.Contexts)),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	n.Unpinned = reads.Unpinned
+	n.Inputs[Input{kindInstructions, file}] = encode(reads.Instructions)
+	for arg, value := range reads.Args {
+		n.Inputs[Input{kindArg, arg}] = value
+		if ref, ok := strings.CutPrefix(value, imagePrefix); ok && g.isImage(ref) && !slices.Contains(needs, ref) {
+			needs = append(needs, ref)
+		}
+	}
+	for _, p := range reads.Paths {
+		if err := g.contextFiles(n, image.Context, p); err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+	}
+	if len(reads.Paths) > 0 {
+		// These choose which files the build reads. The hash also covers the files that they leave out.
+		for _, ignore := range []string{".containerignore", ".dockerignore", "Containerfile.containerignore", "Containerfile.dockerignore"} {
+			maps.Copy(n.Inputs, fileInputs(g.tree.Under(path.Join(image.Context, ignore))))
+		}
+	}
+	for _, c := range reads.Contexts {
+		for _, f := range image.Contexts[c] {
+			if err := g.files(n, f); err != nil {
+				return nil, fmt.Errorf("context %s: %w", c, err)
+			}
+		}
+	}
+	slices.Sort(needs)
+	return needs, nil
+}
+
+func (g *Graph) isImage(name string) bool {
+	_, ok := g.config.Images[name]
+	return ok
+}
+
+// contextFiles adds what a COPY, an ADD or a mount reads from the context.
+func (g *Graph) contextFiles(n *Node, context, p string) error {
+	full := path.Join(context, path.Join("/", p)) // it can't leave the context
+	if g.tree.ThroughSymlink(full) {
+		full = context // the build follows the link
+	}
+	return g.files(n, full)
+}
+
+// files adds the files at or below a path. A path without any is an error, since a build or a test
+// would then depend on something that git doesn't have.
+func (g *Graph) files(n *Node, p string) error {
+	found := g.tree.Under(p)
+	if len(found) == 0 {
+		return fmt.Errorf("git has no file at %s", p)
+	}
+	maps.Copy(n.Inputs, fileInputs(found))
+	return nil
+}
+
+func fileInputs(files map[string]string) map[Input]string {
+	inputs := make(map[Input]string, len(files))
+	for name, meta := range files {
+		inputs[Input{kindFile, name}] = meta
+	}
+	return inputs
+}
+
+// Uses says whether an image or a test reads a file.
+func (g *Graph) Uses(file string) bool {
+	for _, n := range g.Nodes {
+		for _, kind := range []string{kindFile, kindInstructions} {
+			if _, ok := n.Inputs[Input{kind, file}]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hash(inputs map[Input]string) string {
+	list := make([][3]string, 0, len(inputs))
+	for in, value := range inputs {
+		list = append(list, [3]string{in.Kind, in.Name, value})
+	}
+	slices.SortFunc(list, func(a, b [3]string) int { return slices.Compare(a[:], b[:]) })
+	sum := sha256.Sum256([]byte(version + "\n" + encode(list)))
+	return hex.EncodeToString(sum[:])
+}
+
+func encode(v any) string {
+	out, err := json.Marshal(v)
+	if err != nil {
+		panic(err) // strings always have a JSON form
+	}
+	return string(out)
+}
