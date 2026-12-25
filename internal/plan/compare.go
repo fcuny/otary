@@ -134,6 +134,8 @@ func (c *comparison) own(name string) []string {
 			changes = append(changes, in.Name)
 		case kindFile:
 			files = append(files, in.Name)
+		case kindContext:
+			config = append(config, "the files of the context "+in.Name)
 		case kindImage:
 			if !had {
 				config = append(config, "now uses "+imagePrefix+in.Name)

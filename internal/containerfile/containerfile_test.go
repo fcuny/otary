@@ -91,13 +91,14 @@ FROM a
 ARG SAME=second
 ARG GLOBAL=own
 ARG RELEASE=1
+ARG NO_DEFAULT
 ARG TARGETARCH
 `
-	r := read(t, text, Options{Args: map[string]string{"BASE": "image.x"}, ReleaseArgs: []string{"RELEASE"}})
+	r := read(t, text, Options{Args: map[string]string{"BASE": "image.x"}, ReleaseArgs: []string{"RELEASE", "NO_DEFAULT"}})
 	want := map[string]string{
 		"BASE": "image.x", "GLOBAL": "global", "GLOBAL in stage 1": "own",
 		"SAME in stage a": "first", "SAME in stage 1": "second",
-		"RELEASE": "(set for each release)", "TARGETARCH": "(set by podman)",
+		"RELEASE in stage 1": "1", "NO_DEFAULT": "(no value)", "TARGETARCH": "(set by podman)",
 	}
 	if !maps.Equal(r.Args, want) {
 		t.Errorf("got  %q\nwant %q", r.Args, want)
@@ -108,6 +109,22 @@ func TestGivenArgWins(t *testing.T) {
 	r := read(t, "ARG A=1\nFROM scratch\nARG A=2", Options{Args: map[string]string{"A": "3"}})
 	if want := map[string]string{"A": "3"}; !maps.Equal(r.Args, want) {
 		t.Errorf("got %q, want %q", r.Args, want)
+	}
+}
+
+func TestSecrets(t *testing.T) {
+	const text = `
+FROM scratch AS signed
+RUN --mount=type=secret,id=key --mount=type=tmpfs,target=/t sign
+RUN --mount=type=ssh fetch
+RUN --mount=type=secret,id=key sign again
+FROM scratch AS plain
+RUN x
+`
+	for target, want := range map[string][]string{"signed": {"secret key", "ssh"}, "plain": nil} {
+		if got := read(t, text, Options{Target: target}).Secrets; !slices.Equal(got, want) {
+			t.Errorf("%s: got %q, want %q", target, got, want)
+		}
 	}
 }
 
@@ -134,16 +151,18 @@ func TestErrors(t *testing.T) {
 		o    Options
 		want string
 	}{
-		"no value":              {"FROM scratch\nARG X", Options{}, "ARG X has no value"},
-		"undeclared in FROM":    {"FROM ${X}", Options{}, "X isn't declared"},
-		"typo in the config":    {"FROM scratch", Options{Args: map[string]string{"X": "1"}}, "no ARG declares it"},
-		"typo in a release arg": {"FROM scratch", Options{ReleaseArgs: []string{"X"}}, "no ARG declares it"},
-		"no such stage":         {"FROM scratch AS a", Options{Target: "b"}, "no stage is named b"},
-		"onbuild":               {"FROM scratch\nONBUILD COPY a b", Options{}, "not supported"},
-		"mount from a variable": {"FROM scratch\nRUN --mount=type=bind,from=$X,target=/x y", Options{}, "doesn't support variable expansion"},
-		"copy from a variable":  {"FROM scratch\nCOPY --from=$X a b", Options{}, "isn't an ARG"},
-		"two meanings":          {"FROM scratch AS keys\nFROM scratch\nCOPY --from=keys a b", Options{Contexts: []string{"keys"}}, "both a stage and a named context"},
-		"nothing":               {"# only a comment", Options{}, "file with no instructions"},
+		"no value":                      {"FROM scratch\nARG X", Options{}, "ARG X has no value"},
+		"undeclared in FROM":            {"FROM ${X}", Options{}, "X isn't declared"},
+		"typo in the config":            {"FROM scratch", Options{Args: map[string]string{"X": "1"}}, "no ARG declares it"},
+		"typo in a release arg":         {"FROM scratch", Options{ReleaseArgs: []string{"X"}}, "no ARG declares it"},
+		"no such stage":                 {"FROM scratch AS a", Options{Target: "b"}, "no stage is named b"},
+		"onbuild":                       {"FROM scratch\nONBUILD COPY a b", Options{}, "not supported"},
+		"mount from a variable":         {"FROM scratch\nRUN --mount=type=bind,from=$X,target=/x y", Options{}, "doesn't support variable expansion"},
+		"copy from a variable":          {"FROM scratch\nCOPY --from=$X a b", Options{}, "isn't an ARG"},
+		"a stage for each architecture": {"FROM scratch AS x-arm64\nFROM x-${TARGETARCH}", Options{}, "depends on an arg that podman sets"},
+		"a copy for each architecture":  {"FROM scratch AS x-arm64\nFROM scratch\nARG TARGETARCH\nCOPY --from=x-$TARGETARCH a b", Options{}, "depends on an arg that podman sets"},
+		"two meanings":                  {"FROM scratch AS keys\nFROM scratch\nCOPY --from=keys a b", Options{Contexts: []string{"keys"}}, "both a stage and a named context"},
+		"nothing":                       {"# only a comment", Options{}, "file with no instructions"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Read([]byte(tc.text), tc.o)

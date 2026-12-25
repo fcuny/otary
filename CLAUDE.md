@@ -35,6 +35,11 @@ The test bed is [fcuny/os-images](https://github.com/fcuny/os-images): bootc ima
 | A tag without its commit, digest or checksum is an error | An accepted move changes only those, so the image would get a wrong skip |
 | A moved tag is an error, accepted in the pin itself | Renovate proposes it like any other update. A flag would have to stay in the CI, or fail again after the merge |
 | `build` comes right after the pins, with no `export` command | The scripts call `podman build` themselves. `export` would only live until `build` replaces them |
+| Podman only gets the files that the hash covers, from git | `podman build` reads the folder on disk. An ignored file went into an image, and `plan` said `skip` |
+| `build` uses `--no-cache` | Buildah can reuse a layer with the old value of an arg, when no later `RUN` of the stage uses it. The old image would get the new hash. The bug is [containers/buildah#5501](https://github.com/containers/buildah/issues/5501) |
+| Images stay in Podman's storage, with the hash as their tag | With a registry, an image that nobody changes would never get its security updates. The snapshot pins fix that, so they come first |
+| Only the default of a release arg counts in the hash | `build` uses the default. A release image has another value, so it never gets a hash as its tag |
+| An image that needs a secret is an error | The hash can't cover the value of a secret. A skip could give an image signed with the old key |
 
 ## Details to get right
 
@@ -48,13 +53,18 @@ The test bed is [fcuny/os-images](https://github.com/fcuny/os-images): bootc ima
 - **GitHub tokens.** Never print one, and only send it to the GitHub API. `otary` takes the checksums from the API, so it never follows the redirect of a download.
 - **The Renovate config in the README** is tested with Renovate 45.53.0: the validator accepts it, and git and image pins find their updates. Finding the update of a release pin isn't tested, because it needs a token. Neither is a real pull request.
 - **A new tag with an old checksum** is an error in a release pin. Renovate keeps the checksum when the new release lacks the file. `accepted_move` accepts it, for a file that is the same in both.
-- **Hashes.** `version` in `internal/plan` is part of each one. Change it when the same input has to give another hash.
+- **Hashes.** `version` in `internal/plan` is part of each one. Change it when the same input has to give another hash, such as when `build` gives other flags to Podman.
+- **Hash tags** have 12 digits. That's enough against accidents, but someone could make two inputs with the same 12. Use the whole hash in a registry.
+- **Podman on a Mac** is a client for its VM, and it silently drops `--no-hostname`. Seen with client 6.2.1 and server 6.1.4. The base image of `os-images` only builds on Linux. Tested on Ubuntu 26.04 with Podman 5.7.0.
+- **What Podman gets.** `Recipe` in `internal/plan` comes from the same place as the hash. When a build needs something new, add it to both.
 
 ## Tests
 
 `TestEveryFile` and `TestEveryInstruction` change one thing at a time in a small repository, and check what notices. When you add a kind of input, add it to that repository first. Then break the code on purpose, and check that a test fails.
 
-Unit tests don't use the network. They use a git repository in a temporary folder, an in-memory registry and a fake GitHub.
+Unit tests don't use the network. They use a git repository in a temporary folder, an in-memory registry, a fake GitHub and a fake Podman.
+
+`make test-podman` builds small images with the real Podman, from empty ones. CI runs it too. The fake one can't show what Podman does with its cache.
 
 ## Order of work
 
@@ -62,7 +72,7 @@ Stop after each step, so that Franck can review it.
 
 1. **`plan`.** Done.
 2. **`pin`.** Done. `init`, `add`, `list` and `remove` for git, image and release pins, and the pins in `plan`.
-3. **`build`.** To design. It gives the pins to Podman.
+3. **`build`.** Done. It builds images with Podman, with their pins and their parents.
 4. **The pins of `os-images`,** on its `otary` branch, with the changes to its CI. This needs `build`.
 5. **Snapshot pins.** First find out what updates the date.
 6. **The SBOM.** To design.
@@ -71,4 +81,4 @@ Stop after each step, so that Franck can review it.
 ## Open questions
 
 - What updates the date of a snapshot pin, and how it moves together with the image. Renovate may not be able to.
-- Where the results of builds and tests live, and which jobs may write them.
+- Which registry keeps the images and the results of the tests, and which jobs may write to it.

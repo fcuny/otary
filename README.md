@@ -6,7 +6,7 @@ It gives each image a hash of everything that its build can see: the instruction
 
 An otary is an eared seal. It's also a notary who lost a letter.
 
-**Status:** experiment. Only `otary plan` and `otary pin` exist. The config and the hashes can still change.
+**Status:** experiment. `otary plan`, `otary build` and `otary pin` exist. The config and the hashes can still change.
 
 ## Quick start
 
@@ -43,6 +43,14 @@ Each line gives the change at the origin, and the images that it came through.
 
 **Read the last list.** A file that matters and shows up there is missing from `otary.toml`.
 
+Then build an image, and the ones that it needs:
+
+```console
+$ otary build web
+image.base  built  a3328f9e6da1  localhost/otary/base:a3328f9e6da1
+image.web   built  d85105fac5f5  localhost/otary/web:d85105fac5f5
+```
+
 ## `otary plan --since REF`
 
 Compares two versions of the repository. It builds nothing and doesn't change the checkout.
@@ -62,6 +70,62 @@ Both versions have to be in the clone. The files don't have to be on disk:
 - **Shallow clone:** fetch the `--since` commit first, with `git fetch --depth 1 origin SHA`. You don't need the rest of the history.
 - **Partial clone** (`--filter=blob:none`): works, but git downloads the files that `otary` reads. Otherwise, `otary` uses no network.
 
+## `otary build NAME...`
+
+Builds images from the working tree with [Podman](https://podman.io), after the images that they need. It skips an image that Podman already has with the same hash, and then doesn't look at the images below it.
+
+```console
+$ otary build web
+image.base  skip   a3328f9e6da1  localhost/otary/base:a3328f9e6da1
+image.web   built  5e0c1d9a7b42  localhost/otary/web:5e0c1d9a7b42
+```
+
+The last column is the name of the image in Podman. These lines go to stdout, and the output of Podman goes to stderr.
+
+| Flag | Meaning |
+|---|---|
+| `--release-arg NAME=VALUE` | The value of one of the image's `release_args`. Repeat it for several. |
+| `--tag NAME` | The name of the release image. |
+| `-C`, `--repo DIR` | A folder in the repository. The default is the current one. |
+
+### What Podman gets
+
+**Only what the hash covers.** `otary` copies those files from git to a temporary folder, and builds from there. So a file that git ignores, such as a key next to the Containerfile, never gets into an image. If `otary` misses a file, the build fails.
+
+- The modes are the ones that git has: 755 for a file that is executable, 644 for the others, and 755 for folders.
+- The args are the ones of `otary.toml`, with the values of the pins. An arg that is another image gets the name of that image in Podman.
+- **`otary` always uses `--no-cache`,** so Podman runs every step of an image that changed. It has [a bug](https://github.com/containers/buildah/issues/5501) that can reuse a layer with the old value of an arg. That would store the old image under the new hash. If a step takes long, put it in an image of its own, as a stage with a `target`.
+- `otary` always uses `--no-hostname` and `--no-hosts`. Otherwise, Podman mounts its own `/etc/hostname` and `/etc/hosts`, and a Containerfile can't remove them.
+
+It builds for the architecture of the machine.
+
+**On a Mac, some images don't build.** Podman 6.2 loses `--no-hostname` on the way to its VM, so a step that removes `/etc/hostname` fails with "Device or resource busy". Build these images on Linux.
+
+### Release images
+
+A version number changes for each release, and the rest of the image doesn't. List such an arg in `release_args`, and give its value when you build:
+
+```console
+$ otary build web --release-arg IMAGE_VERSION=7 --tag ghcr.io/example/web:v7
+image.base  skip   a3328f9e6da1  localhost/otary/base:a3328f9e6da1
+image.web   built  5e0c1d9a7b42  ghcr.io/example/web:v7
+```
+
+- The two flags go together, and with one image.
+- `otary` always builds a release image, because its hash doesn't cover the value. **It runs every step again,** so `apt-get install` can give it newer packages than the image that you tested has.
+- The images below it are the usual ones, with the defaults of their own release args.
+
+### When `build` stops
+
+- **An image needs a secret,** with `RUN --mount=type=secret` or `type=ssh`. The hash can't cover the value of a secret. After you change a key, a skip could give you an image signed with the old one.
+- A file is in a submodule or in Git LFS, because `otary` only has a reference to it.
+- Podman fails. The images that are already built stay.
+
+### What it doesn't do
+
+- **It doesn't push, and doesn't look in a registry.** A new CI runner has no images, so it builds them all. You can keep them in the CI's cache with `podman save`, and use their hash in the key.
+- **It doesn't get newer packages.** A skip gives you the packages of the first build. To get newer ones, first remove the image from Podman, and the ones below it.
+
 ## `otary.toml`
 
 ### `[image.NAME]`
@@ -71,8 +135,8 @@ Both versions have to be in the clone. The files don't have to be on disk:
 | `context` | The folder with the `Containerfile`. Required. |
 | `target` | The stage to build. The default is the last one. |
 | `args` | Build args. `"image.NAME"` is another image of this file, and `"pin.NAME.FIELD"` is a value of a [pin](#pins). |
-| `contexts` | The files of each `--build-context`, such as `{ keys = ["keys/public.pem"] }`. |
-| `release_args` | Args that get another value for each release, such as a version number. **They don't count in the hash.** |
+| `contexts` | The files of each `--build-context`, such as `{ keys = ["keys/public.pem"] }`. A file goes at the top of the context, and so does what a folder has in it. |
+| `release_args` | Args that get another value for each [release](#release-images), such as a version number. **Only their default counts in the hash.** |
 
 You don't list the files that a build copies. `otary` reads them from the Containerfile.
 
@@ -89,7 +153,7 @@ You don't list the files that a build copies. `otary` reads them from the Contai
 
 - the instructions of the stages that the build needs, without the comments
 - the value of each arg that they declare
-- the content and the mode of each file that they copy or mount
+- the content and the mode of each file that they copy or mount, and its place in a named context
 - the hash of each image that they start from or copy from
 
 When `otary` can't tell what a build reads, it assumes more, not less:
@@ -101,7 +165,9 @@ When `otary` can't tell what a build reads, it assumes more, not less:
 It stops with an error when:
 
 - an arg has no value, or the config sets one that no `ARG` declares
-- an arg is in both `args` and `release_args`, because its value wouldn't count
+- an arg is in both `args` and `release_args`
+- a `FROM` or a `COPY --from` depends on an arg that Podman sets, such as `TARGETARCH`
+- a named context has two files with the same name
 - a `COPY` needs a file that git doesn't have, such as the output of an earlier step
 - the Containerfile uses `ONBUILD`
 
@@ -291,7 +357,7 @@ Only the values that an image uses count in its hash. A pin that nothing uses, o
 ### In CI
 
 - **Run on changes to the pins.** If the workflow has a `paths` filter, add the folder. Without it, an update runs no test.
-- **Use the hash of an image in its cache key.** The version is no longer in the Containerfile, so a key made from that file gives you the old build after an update.
+- **Use the hash of an image in its cache key.** The version is no longer in the Containerfile, so a key made from that file gives you the old build after an update. Add the architecture to the key.
 - **On a pull request,** GitHub checks out the merge with the target branch. Fetch two commits, and use `--since HEAD^1`.
 - **On the main branch,** run `plan` again, since the commit before the push. When two updates merge one after the other, no pull request tested both.
 
@@ -354,7 +420,7 @@ A pin proves that you get the same bytes every time. It doesn't prove that they 
 
 ## Next
 
-`otary` should also build the images, write their SBOM (software bill of materials) and sign their UKI (unified kernel image).
+`otary` should also write the SBOM (software bill of materials) of the images, sign their UKI (unified kernel image), and find the ones that are already in a registry.
 
 ## License
 

@@ -22,7 +22,7 @@ import (
 type Options struct {
 	Target      string            // the stage to build, or the last one
 	Args        map[string]string // the values of --build-arg
-	ReleaseArgs []string          // args that get another value for each release, and don't count
+	ReleaseArgs []string          // args that get another value for each release. Only their default counts
 	Contexts    []string          // the names given to --build-context
 }
 
@@ -32,6 +32,7 @@ type Reads struct {
 	Args         map[string]string // the value of each arg, by name, or "NAME in stage STAGE" for a stage's own default
 	Paths        []string          // what it reads from its context: files or folders, or "." for all of it
 	Contexts     []string          // the named contexts that it uses
+	Secrets      []string          // the secrets and the SSH agents that it needs
 	Unpinned     []string          // what can change while all of the above stays the same
 }
 
@@ -40,6 +41,8 @@ var platformArgs = []string{
 	"TARGETPLATFORM", "TARGETOS", "TARGETARCH", "TARGETVARIANT",
 	"BUILDPLATFORM", "BUILDOS", "BUILDARCH", "BUILDVARIANT",
 }
+
+const setByPodman = "(set by podman)"
 
 var remote = regexp.MustCompile(`^(https?|git|ssh)://|^git@`)
 
@@ -136,8 +139,6 @@ func (r *reader) value(name, stage string, own *string) (string, error) {
 	key := name
 	var v string
 	switch given, ok := r.Args[name]; {
-	case slices.Contains(r.ReleaseArgs, name):
-		v = "(set for each release)"
 	case ok:
 		v = given
 	case own != nil: // another stage can have another default
@@ -145,7 +146,9 @@ func (r *reader) value(name, stage string, own *string) (string, error) {
 	case r.globals[name] != nil:
 		v = *r.globals[name]
 	case slices.Contains(platformArgs, name):
-		v = "(set by podman)"
+		v = setByPodman
+	case slices.Contains(r.ReleaseArgs, name):
+		v = "(no value)" // not an error, since the release has one
 	default:
 		return "", fmt.Errorf("ARG %s has no value: give it a default, or set it in the config", name)
 	}
@@ -205,6 +208,8 @@ func (r *reader) use(ref string, current int) error {
 	switch {
 	case strings.Contains(ref, "$"):
 		return fmt.Errorf("can't tell what %s refers to", ref)
+	case strings.Contains(ref, setByPodman): // it could be a stage, whose files have to count
+		return fmt.Errorf("%s depends on an arg that podman sets", ref)
 	case i >= 0 && slices.Contains(r.Contexts, ref):
 		return fmt.Errorf("%s is both a stage and a named context", ref)
 	case i >= 0:
@@ -335,6 +340,10 @@ func (r *reader) command(c instructions.Command, stage int, lookup func(string) 
 				}
 			case m.Type == instructions.MountTypeBind:
 				r.path(m.Source)
+			case m.Type == instructions.MountTypeSecret || m.Type == instructions.MountTypeSSH:
+				if what := strings.TrimSpace(string(m.Type) + " " + m.CacheID); !slices.Contains(r.reads.Secrets, what) {
+					r.reads.Secrets = append(r.reads.Secrets, what)
+				}
 			}
 		}
 	case *instructions.OnbuildCommand:

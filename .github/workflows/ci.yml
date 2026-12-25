@@ -34,3 +34,5 @@ jobs:
 
       - name: Test
         run: go test ./...
+        env:
+          OTARY_TEST_PODMAN: 1

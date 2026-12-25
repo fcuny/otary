@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -196,7 +197,6 @@ func TestEveryInstruction(t *testing.T) {
 		"# The base.",
 		"    # A comment inside an instruction.",
 		"ARG TOOL_FROM=tool", // the config sets it
-		"ARG RELEASE=1",      // a release arg
 		"COPY notes.txt /",   // in the stage that nobody uses
 		"FROM docker.io/library/debian:forky AS unused",
 	}
@@ -258,12 +258,14 @@ func TestReasons(t *testing.T) {
 func TestConfigChanges(t *testing.T) {
 	old := graph(t, repo)
 	for name, tc := range map[string]struct{ from, to, want string }{
-		"a new image in a test":  {`images = ["other"]`, `images = ["other", "base"]`, "test.other"},
-		"an image out of a test": {`images = ["app"]`, `images = []`, "test.app"},
-		"another target":         {`target = "tool"`, `target = "compile"`, all},
-		"an arg":                 {`args = { TOOL_FROM = "image.tool" }`, `args = { TOOL_FROM = "image.tool", MODE = "loud" }`, "image.base image.app test.app"},
-		"a new image":            {"[test.app]", "[image.new]\ncontext = \"other\"\n[test.app]", "image.new"},
-		"a comment":              {"[test.app]", "# hello\n[test.app]", ""},
+		"a new image in a test":       {`images = ["other"]`, `images = ["other", "base"]`, "test.other"},
+		"an image out of a test":      {`images = ["app"]`, `images = []`, "test.app"},
+		"another target":              {`target = "tool"`, `target = "compile"`, all},
+		"an arg":                      {`args = { TOOL_FROM = "image.tool" }`, `args = { TOOL_FROM = "image.tool", MODE = "loud" }`, "image.base image.app test.app"},
+		"a new image":                 {"[test.app]", "[image.new]\ncontext = \"other\"\n[test.app]", "image.new"},
+		"the same place in a context": {`["keys/app.pem"]`, `["keys"]`, ""},
+		"another place in a context":  {`["keys/app.pem"]`, `["."]`, fromApp},
+		"a comment":                   {"[test.app]", "# hello\n[test.app]", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			text := strings.Replace(repo["otary.toml"], tc.from, tc.to, 1)
@@ -283,14 +285,15 @@ func TestIgnoreFile(t *testing.T) {
 
 func TestErrors(t *testing.T) {
 	for name, tc := range map[string]struct{ file, from, to, want string }{
-		"unknown field":      {"otary.toml", `context = "other"`, "context = \"other\"\nstage = \"x\"", "unknown field image.other.stage"},
-		"unknown image":      {"otary.toml", `"image.base"`, `"image.bse"`, "image.bse, which doesn't exist"},
-		"unknown test image": {"otary.toml", `images = ["other"]`, `images = ["othr"]`, "image.othr, which doesn't exist"},
-		"no context":         {"otary.toml", `context = "other"`, "", "image.other has no context"},
-		"no Containerfile":   {"otary.toml", `context = "other"`, `context = "docs"`, "docs/Containerfile: no such file"},
-		"no such test file":  {"otary.toml", `files = ["test"]`, `files = ["tset"]`, "git has no file at tset"},
-		"not in git":         {"other/Containerfile", "COPY file /", "COPY built-earlier /", "git has no file at other/built-earlier"},
-		"a cycle":            {"otary.toml", "target = \"tool\"", "args = { TOOL_FROM = \"image.base\" }", "needs itself"},
+		"unknown field":       {"otary.toml", `context = "other"`, "context = \"other\"\nstage = \"x\"", "unknown field image.other.stage"},
+		"unknown image":       {"otary.toml", `"image.base"`, `"image.bse"`, "image.bse, which doesn't exist"},
+		"unknown test image":  {"otary.toml", `images = ["other"]`, `images = ["othr"]`, "image.othr, which doesn't exist"},
+		"no context":          {"otary.toml", `context = "other"`, "", "image.other has no context"},
+		"no Containerfile":    {"otary.toml", `context = "other"`, `context = "docs"`, "docs/Containerfile: no such file"},
+		"no such test file":   {"otary.toml", `files = ["test"]`, `files = ["tset"]`, "git has no file at tset"},
+		"not in git":          {"other/Containerfile", "COPY file /", "COPY built-earlier /", "git has no file at other/built-earlier"},
+		"two files, one name": {"otary.toml", `["keys/app.pem"]`, `["app/README.md", "base/README.md"]`, "context keys: app/README.md and base/README.md would both be README.md"},
+		"a cycle":             {"otary.toml", "target = \"tool\"", "args = { TOOL_FROM = \"image.base\" }", "needs itself"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			text := strings.Replace(repo[tc.file], tc.from, tc.to, 1)
@@ -298,6 +301,51 @@ func TestErrors(t *testing.T) {
 				t.Errorf("got %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// The hash has to say which context a file goes in.
+func TestSwappedContexts(t *testing.T) {
+	at := func(a, b string) *Graph {
+		return graph(t, map[string]string{
+			"otary.toml":      "[image.x]\ncontext = \"x\"\ncontexts = { a = [\"" + a + "\"], b = [\"" + b + "\"] }\n",
+			"x/Containerfile": "FROM scratch\nCOPY --from=a f /a\nCOPY --from=b f /b\n",
+			"one/f":           "1",
+			"two/f":           "2",
+		})
+	}
+	if got := changed(t, at("one", "two"), at("two", "one")); got != "image.x" {
+		t.Errorf("got %q, want image.x", got)
+	}
+}
+
+func TestRecipe(t *testing.T) {
+	g := graph(t, with(map[string]string{"app/.containerignore": "README.md"}))
+	got := g.Nodes["image.app"].Recipe
+	want := &Recipe{
+		Files: map[string]string{
+			"Containerfile": "app/Containerfile", "README.md": "app/README.md", "conf/app.conf": "app/conf/app.conf",
+			".containerignore": "app/.containerignore",
+		},
+		Args: map[string]string{}, Images: map[string]string{"BASE": "base"},
+		Contexts: map[string]map[string]string{"keys": {"app.pem": "keys/app.pem"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("app:\ngot  %+v\nwant %+v", got, want)
+	}
+
+	got = g.Nodes["image.tool"].Recipe
+	want = &Recipe{
+		Target: "tool", Files: map[string]string{"Containerfile": "base/Containerfile"},
+		Args: map[string]string{}, Images: map[string]string{}, Contexts: map[string]map[string]string{},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("tool:\ngot  %+v\nwant %+v", got, want)
+	}
+
+	got = graph(t, pinned).Nodes["image.base"].Recipe
+	if want := map[string]string{"DEBIAN": "example.com/debian@sha256:" + sumA, "TOOL": "v1.0.0", "TOOL_COMMIT": commitA}; !reflect.DeepEqual(got.Args, want) {
+		t.Errorf("args: got %q, want %q", got.Args, want)
 	}
 }
 
