@@ -45,7 +45,7 @@ Each line gives the change at the origin, and the images that it came through.
 
 ## `otary plan --since REF`
 
-Compares two versions of the repository. It uses no network, builds nothing and doesn't change the checkout.
+Compares two versions of the repository. It builds nothing and doesn't change the checkout.
 
 | Flag | Meaning |
 |---|---|
@@ -55,6 +55,12 @@ Compares two versions of the repository. It uses no network, builds nothing and 
 | `-C`, `--repo DIR` | A folder in the repository. The default is the current one. |
 
 Each version is read with its own `otary.toml`. If the older one has none, `otary` says so and uses the current config for both.
+
+Both versions have to be in the clone. The files don't have to be on disk:
+
+- **Sparse checkout:** works. The result is the same as with every file.
+- **Shallow clone:** fetch the `--since` commit first, with `git fetch --depth 1 origin SHA`. You don't need the rest of the history.
+- **Partial clone** (`--filter=blob:none`): works, but git downloads the files that `otary` reads. Otherwise, `otary` uses no network.
 
 ## `otary.toml`
 

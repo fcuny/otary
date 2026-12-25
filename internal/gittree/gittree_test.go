@@ -90,6 +90,34 @@ func TestWorktree(t *testing.T) {
 	}
 }
 
+// In a sparse checkout, some files are only in git. They aren't deleted, and git add skips the ones
+// that come back.
+func TestWorktreeSparse(t *testing.T) {
+	c := newCheckout(t)
+	c.write("other/changed", "1")
+	c.write("other/same", "1")
+	c.git("add", "--all")
+	c.git("commit", "-q", "-m", "second")
+	c.git("sparse-checkout", "set", "dir")
+	if _, err := os.Stat(filepath.Join(c.dir, "other")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("other is still on disk: %v", err)
+	}
+	head := must[*Tree](t)(Open(c.dir, "HEAD"))
+	if d := Diff(head, must[*Tree](t)(Worktree(c.dir))); len(d) > 0 {
+		t.Errorf("a clean checkout differs from HEAD: %q", d)
+	}
+
+	c.write("dir/b", "2")
+	c.write("other/changed", "2")
+	if got, want := Diff(head, must[*Tree](t)(Worktree(c.dir))), []string{"dir/b", "other/changed"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	c.write("other/new", "2")
+	if got, want := Diff(head, must[*Tree](t)(Worktree(c.dir))), []string{"dir/b", "other/changed", "other/new"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 // An edit that keeps the size and the time of a file. git only looks at the content if the file is as
 // recent as the index, so the copy of the index can't look newer than the original.
 func TestWorktreeSeesAQuickEdit(t *testing.T) {

@@ -33,6 +33,7 @@ The test bed is [fcuny/os-images](https://github.com/fcuny/os-images): bootc ima
 - **Mounts.** BuildKit's parser says that every `RUN --mount` is a bind mount, until `Expand`.
 - **Args.** Podman takes `--build-arg`, then the stage's own default, then the global one. Two stages can have different defaults for the same arg.
 - **The copy of git's index keeps its time.** With a newer one, git misses an edit made right after a `git add`.
+- **Sparse checkouts.** `git add` needs `--sparse`. Without it, git skips the changes outside the sparse folders.
 - **Hashes.** `version` in `internal/plan` is part of each one. Change it when the same input has to give another hash.
 
 ## Tests

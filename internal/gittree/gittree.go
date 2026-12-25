@@ -58,7 +58,8 @@ func Worktree(repo string) (*Tree, error) {
 		return nil, err
 	}
 	env := []string{"GIT_INDEX_FILE=" + tmpIndex, "GIT_OBJECT_DIRECTORY=" + tmp, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects}
-	if _, err := git(top, env, "add", "--all"); err != nil {
+	// Without --sparse, git skips the changes outside the folders of a sparse checkout.
+	if _, err := git(top, env, "add", "--all", "--sparse"); err != nil {
 		return nil, err
 	}
 	id, err := git(top, env, "write-tree")

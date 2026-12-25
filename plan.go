@@ -22,8 +22,8 @@ func newPlanCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "plan --since REF",
 		Short: "Say which images need a build and which tests need a run, and why",
-		Long: `Plan compares two versions of a git repository. It uses no network, and doesn't
-change the checkout.
+		Long: `Plan compares two versions of a git repository. It builds nothing, and doesn't
+change the checkout. Both versions have to be in the clone.
 
 Without --head, it looks at the working tree, with the changes that you haven't
 committed and the new files that git doesn't ignore.`,
