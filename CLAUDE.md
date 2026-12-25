@@ -56,4 +56,3 @@ Stop after each step, so that Franck can review it.
 - How an image that nobody changes gets its security updates.
 - Where the results of builds and tests live, and which jobs may write them.
 - Whether versions need their own files, or can stay in the `ARG` lines.
-- The license. Settle it before the repository is public.

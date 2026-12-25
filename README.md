@@ -115,3 +115,7 @@ A hash doesn't include the architecture. Keep the results of each one apart.
 ## Next
 
 `otary` should also build the images, write their SBOM (software bill of materials) and sign their UKI (unified kernel image).
+
+## License
+
+[MIT](LICENSE)
