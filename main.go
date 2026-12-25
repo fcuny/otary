@@ -1,16 +1,21 @@
-// Otary says which images need a build and which tests need a run, and why.
+// Otary says which images need a build and which tests need a run, and why. It also builds the images.
 package main
 
 import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 )
 
 func main() {
-	if err := newCommand().ExecuteContext(context.Background()); err != nil {
+	// Without this, an interrupted build leaves its temporary files.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := newCommand().ExecuteContext(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "otary:", err)
 		os.Exit(1)
 	}
@@ -23,6 +28,6 @@ func newCommand() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newPlanCommand(), newPinCommand())
+	root.AddCommand(newPlanCommand(), newBuildCommand(), newPinCommand())
 	return root
 }

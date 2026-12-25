@@ -28,7 +28,7 @@ type Image struct {
 	Context     string              `toml:"context"`      // the folder with the Containerfile
 	Target      string              `toml:"target"`       // the stage to build
 	Args        map[string]string   `toml:"args"`         // build args. image.NAME is another image, and pin.NAME.FIELD is a value of a pin
-	ReleaseArgs []string            `toml:"release_args"` // args that change for each release, and don't count
+	ReleaseArgs []string            `toml:"release_args"` // args that change for each release. Only their default counts
 	Contexts    map[string][]string `toml:"contexts"`     // the files of each --build-context
 }
 
@@ -81,7 +81,7 @@ func ParseConfig(text []byte) (*Config, error) {
 				return nil, fmt.Errorf("image.%s: %s uses a pin, but there is no [pin] section", name, arg)
 			}
 			if slices.Contains(image.ReleaseArgs, arg) {
-				return nil, fmt.Errorf("image.%s: %s is in args and in release_args, so its value wouldn't count", name, arg)
+				return nil, fmt.Errorf("image.%s: %s is in args and in release_args", name, arg)
 			}
 		}
 	}

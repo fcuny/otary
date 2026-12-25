@@ -26,6 +26,7 @@ const (
 	kindInstructions = "containerfile"
 	kindFile         = "file"
 	kindImage        = "image"
+	kindContext      = "context"
 )
 
 // Input is one thing that an image or a test depends on.
@@ -37,8 +38,21 @@ type Node struct {
 	Inputs   map[Input]string
 	Hash     string
 	Unpinned []string // what can change without changing the hash
+	Recipe   *Recipe  // how to build it. A test has none
 
 	pins map[Input]string // the inputs that are a value of a pin, and its name
+}
+
+// Recipe is what the build of an image gets: only what its hash covers.
+type Recipe struct {
+	Target   string
+	Files    map[string]string            // the context: the path of each file there, and in the repository
+	Contexts map[string]map[string]string // the same for each named context
+	Args     map[string]string
+	Images   map[string]string // the args that are another image, and its name
+	Secrets  []string          // what otary can't give to a build
+	NoValue  []string          // the release args that need a value
+	Bases    []containerfile.Base
 }
 
 // Graph has the images and the tests of one version of the repository.
@@ -146,15 +160,27 @@ func (g *Graph) read(n *Node) (needs []string, err error) {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
 	n.Unpinned = reads.Unpinned
+	recipe := &Recipe{
+		Target: image.Target, Secrets: reads.Secrets, NoValue: reads.NoValue, Bases: reads.Bases, Args: map[string]string{}, Images: map[string]string{},
+		Files: map[string]string{"Containerfile": file}, Contexts: map[string]map[string]string{},
+	}
+	n.Recipe = recipe
 	n.Inputs[Input{kindInstructions, file}] = encode(reads.Instructions)
 	for arg, value := range reads.Args {
 		n.Inputs[Input{kindArg, arg}] = value
+		if _, ok := args[arg]; ok {
+			recipe.Args[arg] = value
+		}
 		if ref, _, ok := pinRef(image.Args[arg]); ok {
 			n.pins[Input{kindArg, arg}] = ref
 			continue
 		}
-		if ref, ok := strings.CutPrefix(value, imagePrefix); ok && g.isImage(ref) && !slices.Contains(needs, ref) {
-			needs = append(needs, ref)
+		if ref, ok := strings.CutPrefix(value, imagePrefix); ok && g.isImage(ref) {
+			delete(recipe.Args, arg)
+			recipe.Images[arg] = ref
+			if !slices.Contains(needs, ref) {
+				needs = append(needs, ref)
+			}
 		}
 	}
 	if err := g.checkTags(n, image); err != nil {
@@ -171,15 +197,41 @@ func (g *Graph) read(n *Node) (needs []string, err error) {
 			maps.Copy(n.Inputs, fileInputs(g.tree.Under(path.Join(image.Context, ignore))))
 		}
 	}
+	for in := range n.Inputs {
+		if in.Kind == kindFile {
+			recipe.Files[below(image.Context, in.Name)] = in.Name
+		}
+	}
 	for _, c := range reads.Contexts {
+		placed := map[string]string{}
 		for _, f := range image.Contexts[c] {
 			if err := g.files(n, f); err != nil {
 				return nil, fmt.Errorf("context %s: %w", c, err)
 			}
+			for _, name := range slices.Sorted(maps.Keys(g.tree.Under(f))) {
+				place := below(f, name)
+				if was, ok := placed[place]; ok && was != name {
+					return nil, fmt.Errorf("context %s: %s and %s would both be %s", c, was, name, place)
+				}
+				placed[place] = name
+			}
 		}
+		recipe.Contexts[c] = placed
+		n.Inputs[Input{kindContext, c}] = encode(placed)
 	}
 	slices.Sort(needs)
 	return needs, nil
+}
+
+// below is the path of a file in a folder that has it, or its name if the folder is the file itself.
+func below(folder, name string) string {
+	switch folder = path.Clean(folder); folder {
+	case ".":
+		return name
+	case name:
+		return path.Base(name)
+	}
+	return strings.TrimPrefix(name, folder+"/")
 }
 
 func (g *Graph) isImage(name string) bool {

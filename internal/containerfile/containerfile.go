@@ -8,6 +8,7 @@ package containerfile
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -22,7 +23,7 @@ import (
 type Options struct {
 	Target      string            // the stage to build, or the last one
 	Args        map[string]string // the values of --build-arg
-	ReleaseArgs []string          // args that get another value for each release, and don't count
+	ReleaseArgs []string          // args that get another value for each release. Only their default counts
 	Contexts    []string          // the names given to --build-context
 }
 
@@ -32,13 +33,29 @@ type Reads struct {
 	Args         map[string]string // the value of each arg, by name, or "NAME in stage STAGE" for a stage's own default
 	Paths        []string          // what it reads from its context: files or folders, or "." for all of it
 	Contexts     []string          // the named contexts that it uses
+	Secrets      []string          // the secrets and the SSH agents that it needs
+	NoValue      []string          // the release args without a default
+	Bases        []Base            // the images from elsewhere that its stages start from
 	Unpinned     []string          // what can change while all of the above stays the same
 }
+
+// Base is an image from elsewhere in a FROM, with its --platform if it has one.
+type Base struct{ Ref, Platform string }
 
 // Podman gives these args a value when the Containerfile declares them.
 var platformArgs = []string{
 	"TARGETPLATFORM", "TARGETOS", "TARGETARCH", "TARGETVARIANT",
 	"BUILDPLATFORM", "BUILDOS", "BUILDARCH", "BUILDVARIANT",
+}
+
+// These stand for a value that otary can't know. The default comes after them.
+const (
+	setByPodman   = "(set by podman)"
+	setForRelease = "(set for each release)"
+)
+
+func unknown(s string) bool {
+	return strings.Contains(s, setByPodman) || strings.Contains(s, setForRelease)
 }
 
 var remote = regexp.MustCompile(`^(https?|git|ssh)://|^git@`)
@@ -58,11 +75,9 @@ func Read(text []byte, o Options) (*Reads, error) {
 	}
 	r := &reader{
 		Options: o, stages: stages, globals: map[string]*string{}, seen: map[int]bool{},
+		used: map[string]bool{}, usedBy: map[string]map[string]bool{},
 		lex:   shell.NewLex(parsed.EscapeToken),
 		reads: &Reads{Args: map[string]string{}, Instructions: []string{"escape " + string(parsed.EscapeToken)}},
-	}
-	if err := r.checkArgs(globals); err != nil {
-		return nil, err
 	}
 	for _, g := range globals {
 		for _, a := range g.Args {
@@ -75,6 +90,7 @@ func Read(text []byte, o Options) (*Reads, error) {
 				return nil, fmt.Errorf("ARG %s: %w", a.Key, err)
 			}
 			r.globals[a.Key] = &v
+			r.usedBy[a.Key], r.used = r.used, map[string]bool{}
 		}
 	}
 
@@ -87,6 +103,11 @@ func Read(text []byte, o Options) (*Reads, error) {
 	if err := r.visit(target); err != nil {
 		return nil, err
 	}
+	for _, name := range slices.Concat(slices.Sorted(maps.Keys(r.Args)), r.ReleaseArgs) {
+		if !r.used[name] {
+			return nil, fmt.Errorf("the config sets %s, but the build doesn't use it: a stage that needs it has to declare it with ARG, after its FROM", name)
+		}
+	}
 	slices.Sort(r.reads.Paths)
 	r.reads.Paths = slices.Compact(r.reads.Paths)
 	return r.reads, nil
@@ -97,57 +118,41 @@ type reader struct {
 	stages  []instructions.Stage
 	globals map[string]*string // the args before the first FROM, with their defaults
 	seen    map[int]bool
+	used    map[string]bool            // the args that the build uses
+	usedBy  map[string]map[string]bool // the ones in the default of each global arg
 	lex     *shell.Lex
 	reads   *Reads
 }
 
-// checkArgs fails for an arg that the Containerfile doesn't declare. It's probably a typo.
-func (r *reader) checkArgs(globals []instructions.ArgCommand) error {
-	declared := map[string]bool{}
-	for _, g := range globals {
-		for _, a := range g.Args {
-			declared[a.Key] = true
-		}
-	}
-	for _, s := range r.stages {
-		for _, c := range s.Commands {
-			if arg, ok := c.(*instructions.ArgCommand); ok {
-				for _, a := range arg.Args {
-					declared[a.Key] = true
-				}
-			}
-		}
-	}
-	names := slices.Clone(r.ReleaseArgs)
-	for name := range r.Args {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		if !declared[name] {
-			return fmt.Errorf("the config sets %s, but no ARG declares it", name)
-		}
-	}
-	return nil
-}
-
 // value is what an arg expands to. Podman's order is --build-arg, the stage's own default, then the global one.
 func (r *reader) value(name, stage string, own *string) (string, error) {
+	r.used[name] = true
 	key := name
+	given, isGiven := r.Args[name]
+	byPodman, release := slices.Contains(platformArgs, name), slices.Contains(r.ReleaseArgs, name)
 	var v string
-	switch given, ok := r.Args[name]; {
-	case slices.Contains(r.ReleaseArgs, name):
-		v = "(set for each release)"
-	case ok:
+	switch {
+	case isGiven:
 		v = given
 	case own != nil: // another stage can have another default
 		key, v = name+" in stage "+stage, *own
+		for _, ok := r.reads.Args[key]; ok; _, ok = r.reads.Args[key] {
+			key += " again" // a stage can declare an arg twice
+		}
 	case r.globals[name] != nil:
 		v = *r.globals[name]
-	case slices.Contains(platformArgs, name):
-		v = "(set by podman)"
-	default:
+		maps.Copy(r.used, r.usedBy[name])
+	case release:
+		if !slices.Contains(r.reads.NoValue, name) {
+			r.reads.NoValue = append(r.reads.NoValue, name)
+		}
+	case !byPodman:
 		return "", fmt.Errorf("ARG %s has no value: give it a default, or set it in the config", name)
+	}
+	if byPodman && !isGiven { // Podman ignores the default
+		v = strings.TrimSpace(setByPodman + " " + v)
+	} else if release {
+		v = strings.TrimSpace(setForRelease + " " + v)
 	}
 	r.reads.Args[key] = v
 	return v, nil
@@ -205,6 +210,8 @@ func (r *reader) use(ref string, current int) error {
 	switch {
 	case strings.Contains(ref, "$"):
 		return fmt.Errorf("can't tell what %s refers to", ref)
+	case unknown(ref): // it could be a stage, whose files have to count
+		return fmt.Errorf("%s depends on an arg that podman sets, or that each release sets", ref)
 	case i >= 0 && slices.Contains(r.Contexts, ref):
 		return fmt.Errorf("%s is both a stage and a named context", ref)
 	case i >= 0:
@@ -243,11 +250,18 @@ func (r *reader) visit(i int) error {
 	if err != nil {
 		return fail("FROM", err)
 	}
-	if _, err := r.expand(s.Platform, r.global); err != nil {
+	platform, err := r.expand(s.Platform, r.global)
+	if err != nil {
 		return fail("FROM --platform", err)
 	}
 	if err := r.use(base, i); err != nil {
 		return err
+	}
+	if r.find(base, i) < 0 && base != "scratch" && !slices.Contains(r.Contexts, base) && !strings.HasPrefix(base, "image.") {
+		if unknown(platform) {
+			platform = "" // the one of this machine
+		}
+		r.reads.Bases = append(r.reads.Bases, Base{base, platform})
 	}
 	r.reads.Instructions = append(r.reads.Instructions, "stage "+name, s.SourceCode)
 
@@ -266,8 +280,12 @@ func (r *reader) visit(i int) error {
 					return fail("ARG", err)
 				}
 				args[a.Key] = v
-				// Without the default, which is in Args. The place counts: an earlier RUN doesn't see the arg.
-				r.reads.Instructions = append(r.reads.Instructions, "ARG "+a.Key)
+				// Args has the default. The place counts: an earlier RUN doesn't see the arg.
+				line := "ARG " + a.Key
+				if a.Value != nil {
+					line += " with a default"
+				}
+				r.reads.Instructions = append(r.reads.Instructions, line)
 			}
 			continue
 		}
@@ -276,6 +294,8 @@ func (r *reader) visit(i int) error {
 			return fail(strings.ToUpper(c.Name()), err)
 		}
 	}
+	// A COPY --from puts its stage in the middle of this one, so the end of each has to show.
+	r.reads.Instructions = append(r.reads.Instructions, "end of stage "+name)
 	return nil
 }
 
@@ -335,6 +355,10 @@ func (r *reader) command(c instructions.Command, stage int, lookup func(string) 
 				}
 			case m.Type == instructions.MountTypeBind:
 				r.path(m.Source)
+			case m.Type == instructions.MountTypeSecret || m.Type == instructions.MountTypeSSH:
+				if what := strings.TrimSpace(string(m.Type) + " " + m.CacheID); !slices.Contains(r.reads.Secrets, what) {
+					r.reads.Secrets = append(r.reads.Secrets, what)
+				}
 			}
 		}
 	case *instructions.OnbuildCommand:
@@ -346,7 +370,7 @@ func (r *reader) command(c instructions.Command, stage int, lookup func(string) 
 // path adds something that the build reads from its context. A pattern or a variable could match
 // anything, so it counts as the whole context.
 func (r *reader) path(p string) {
-	if strings.ContainsAny(p, "*?[\\$\"'") {
+	if strings.ContainsAny(p, "*?[\\$\"'") || unknown(p) {
 		p = "."
 	}
 	r.reads.Paths = append(r.reads.Paths, p)

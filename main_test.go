@@ -63,5 +63,8 @@ func (r testRepo) otary(args ...string) (string, error) {
 	cmd.SetOut(&out)
 	cmd.SetErr(&stderr)
 	err := cmd.Execute()
+	if err != nil {
+		r.t.Logf("%q: %v\n%s", args, err, stderr.String()) // go test only shows it if the test fails
+	}
 	return out.String(), err
 }
