@@ -106,15 +106,238 @@ It stops with an error when:
 
 ## What it doesn't cover
 
-**A hash can't see what a build downloads.** `apt-get install` gives other packages next week, with the same hash. An image that nobody changes then never gets its security updates. `otary` has no answer to that yet: build everything from time to time.
+**A hash can't see what a build downloads.** `apt-get install` gives other packages next week, with the same hash. An image that nobody changes then never gets its security updates. Until [package snapshots](#package-snapshots) work, build everything from time to time.
 
 `--unpinned` lists the image tags and the `ADD` downloads that can change. It doesn't look inside `RUN`.
 
 A hash doesn't include the architecture. Keep the results of each one apart.
 
+## Pins
+
+**Planned. None of this section exists yet.**
+
+A pin is a small JSON file that says exactly which version of a dependency you use. Every dependency gets one, and it's the only place with that version. `otary` writes the first version of the file, and [Renovate](https://docs.renovatebot.com) updates it. `otary plan` then says which images the update affects.
+
+### `otary pin init`
+
+Adds the folder for the pins to `otary.toml`, and creates that file if there is none:
+
+```toml
+[pin]
+path = "pins"
+```
+
+It also prints the [config for Renovate](#updates-with-renovate). It fails if `otary.toml` already has a `[pin]` section.
+
+### `otary pin add NAME`
+
+Finds the commit, the digest or the checksum of the version that you give, and writes `NAME.json`. It fails if the file exists.
+
+```console
+$ otary pin add bootc --git https://github.com/bootc-dev/bootc --tag v1.17.5
+$ otary pin add debian --image docker.io/library/debian:forky
+$ otary pin add caddy --release caddyserver/caddy --tag v2.11.9 \
+    --file amd64=caddy_2.11.9_linux_amd64.deb
+$ otary pin add debian-snapshot --snapshot https://snapshot.debian.org/archive/debian \
+    --date 20261220T000000Z
+```
+
+| Flag | Meaning |
+|---|---|
+| `--git URL` | A git repository. Needs `--tag`. |
+| `--image REF` | A container image, with its tag. |
+| `--release OWNER/REPO` | Files of a GitHub release. Needs `--tag` and `--file`. |
+| `--file ARCH=NAME` | The file for an architecture. Repeat it for several. |
+| `--snapshot URL` | A dated copy of a package archive. Needs `--date`. |
+
+You always give the version. `otary` doesn't look for the latest one: that's Renovate's job.
+
+Names use lowercase letters, digits and hyphens, and start with a letter.
+
+### Using a pin
+
+Declare the arg in the Containerfile **without a default**. A default goes stale after the first update, and hides a missing value.
+
+```dockerfile
+ARG DEBIAN
+
+FROM ${DEBIAN} AS compile
+ARG BOOTC_VERSION
+ARG BOOTC_COMMIT
+RUN git clone -q --depth 1 --branch "$BOOTC_VERSION" https://github.com/bootc-dev/bootc /src && \
+    test "$(git -C /src rev-parse HEAD)" = "$BOOTC_COMMIT"
+```
+
+Then give it the value of a pin in `otary.toml`, with `"pin.NAME.FIELD"`:
+
+```toml
+[image.bootc]
+context = "images/base"
+args = { DEBIAN = "pin.debian.ref", BOOTC_VERSION = "pin.bootc.tag", BOOTC_COMMIT = "pin.bootc.commit" }
+```
+
+| Pin | Fields |
+|---|---|
+| git | `tag`, `version`, `commit` |
+| image | `ref`, `tag`, `digest` |
+| release | `tag`, `version`, `sha256.ARCH` |
+| snapshot | `date` |
+
+`version` is the tag without its leading `v`. `ref` is the image with its digest, such as `docker.io/library/debian@sha256:...`. Neither is in the file, because Renovate wouldn't update it.
+
+A script can read the JSON file. If a test does, add the file to the `files` of that test.
+
+### `otary pin list`
+
+Shows each pin, and the images and tests that use it. It uses no network.
+
+```console
+$ otary pin list
+bootc   v1.17.5  ddac66f78d36  image.bootc
+caddy   v2.11.9  bbea4aeaadc8  image.blog
+debian  forky    d284dd278f6a  image.bootc, test.blog
+```
+
+### `otary pin remove NAME`
+
+Deletes the file. It refuses while something uses the pin, and says what.
+
+### The files
+
+```json
+{
+  "type": "git",
+  "url": "https://github.com/bootc-dev/bootc",
+  "tag": "v1.17.5",
+  "commit": "ddac66f78d36769b568cd46fd3fc90c0489508a9"
+}
+```
+
+```json
+{
+  "type": "image",
+  "image": "docker.io/library/debian",
+  "tag": "forky",
+  "digest": "sha256:d284dd278f6a1c62dccd4ec5f6a3fe6a4f332ffc73a9d9cc402886177026e754"
+}
+```
+
+```json
+{
+  "type": "release",
+  "repo": "caddyserver/caddy",
+  "files": {
+    "amd64": {
+      "tag": "v2.11.9",
+      "sha256": "bbea4aeaadc86b233c168cc33bad9daa1cbce756dc08949b783b45398f8e65cb"
+    }
+  }
+}
+```
+
+```json
+{
+  "type": "snapshot",
+  "url": "https://snapshot.debian.org/archive/debian",
+  "date": "20261220T000000Z"
+}
+```
+
+Each file of a release has its own `tag`, because Renovate can't update one tag for several checksums. They have to be the same.
+
+A git, image or release pin can also have a `versioning` field. `otary` ignores it. It tells Renovate how to order the tags, for a project that doesn't follow semver. k0s needs it:
+
+```json
+"versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\+k0s\\.(?<build>\\d+)$"
+```
+
+So does a fork, to follow only its own tags and not the ones of the original project.
+
+### Updates with Renovate
+
+This is the config that `init` prints, with the folder from `[pin]`:
+
+```json
+{
+  "customManagers": [
+    {
+      "customType": "jsonata",
+      "fileFormat": "json",
+      "managerFilePatterns": ["/^pins/[^/]+\\.json$/"],
+      "matchStrings": [
+        "$[type='git'].{\"datasource\": \"git-tags\", \"depName\": url, \"packageName\": url, \"currentValue\": tag, \"currentDigest\": commit, \"versioning\": versioning}",
+        "$[type='image'].{\"datasource\": \"docker\", \"depName\": image, \"packageName\": image, \"currentValue\": tag, \"currentDigest\": digest, \"versioning\": versioning}",
+        "$[type='release'].$each(files, function($f) { {\"datasource\": \"github-release-attachments\", \"depName\": repo, \"packageName\": repo, \"currentValue\": $f.tag, \"currentDigest\": $f.sha256, \"versioning\": versioning} })"
+      ]
+    }
+  ]
+}
+```
+
+Release pins need Renovate to have a GitHub token. Snapshot pins aren't in this config: nothing updates them yet.
+
+An update changes only the pin, so two updates don't conflict. In a pull request, `otary plan` names the pin:
+
+```console
+$ otary plan --since HEAD^1
+image.bootc  build  a9ae430b5a6f  bootc v1.17.5 -> v1.17.7
+image.base   build  2c7f9ec34db7  bootc v1.17.5 -> v1.17.7 (bootc)
+```
+
+Only the values that an image uses count in its hash. A pin that nothing uses, or a change to its `versioning`, builds nothing. When you replace a value in `otary.toml` by a pin with the same value, the hash doesn't change either.
+
+### In CI
+
+- **Run on changes to the pins.** If the workflow has a `paths` filter, add the folder. Without it, an update runs no test.
+- **Use the hash of an image in its cache key.** The version is no longer in the Containerfile, so a key made from that file gives you the old build after an update.
+- **On a pull request,** GitHub checks out the merge with the target branch. Fetch two commits, and use `--since HEAD^1`.
+- **On the main branch,** run `plan` again, since the commit before the push. When two updates merge one after the other, no pull request tested both.
+
+A skip says that nothing changed since that commit. It doesn't say that its tests passed.
+
+### When `plan` stops
+
+- `otary.toml` uses a pin or a field that doesn't exist.
+- A pin has a field that `otary` doesn't know, or misses one.
+- The files of a release have different tags.
+- A release has a new tag, but a file kept its checksum. Renovate does that when the new release lacks the file.
+- **A tag moved:** a git or release pin has the same tag, but another commit or checksum.
+
+A moved tag is a mistake or an attack, and Renovate proposes it like any other update. Find out why it moved. To accept it, add the new commit or checksum to the pin, next to the one it repeats:
+
+```json
+"tag": "v1.17.5",
+"commit": "1111111111111111111111111111111111111111",
+"accepted_move": "1111111111111111111111111111111111111111"
+```
+
+It accepts only that one. Renovate never writes this field, so it shows in the review that a person did.
+
+The tag of an image can move: that's how `forky` gets its updates, and the digest says which one you use.
+
+### Package snapshots
+
+`apt-get install` gives the latest packages, and a hash can't see that. With a snapshot, the packages depend only on the date. A new date then builds every image that uses it, and that's how an image gets its security updates.
+
+Write the URL of the snapshot in the apt sources, with the date from the pin:
+
+| Distribution | URL |
+|---|---|
+| Debian | `https://snapshot.debian.org/archive/debian/DATE` and `https://snapshot.debian.org/archive/debian-security/DATE` |
+| Ubuntu, for amd64 and arm64 | `https://snapshot.ubuntu.com/ubuntu/DATE` |
+
+- **Don't use apt's own `--snapshot` on Ubuntu.** On arm64, 22.04 and 24.04 ignore it in a new container, without a warning, and install today's packages.
+- **Update the image and the snapshot together.** If the image is newer than the snapshot, some packages don't install.
+- **Put the original sources back** at the end of the build. Otherwise, the machines that run the image never see an update.
+- **Debian's snapshots can expire,** some after a week. Set `Acquire::Check-Valid-Until` to `false` for the build. apt still checks the signatures.
+
+### What a pin proves
+
+A pin proves that you get the same bytes every time. It doesn't prove that they were good the first time. If a project signs its releases, check the signature when you review an update.
+
 ## Next
 
-`otary` should also build the images, write their SBOM (software bill of materials) and sign their UKI (unified kernel image).
+After the pins, `otary` should also build the images, write their SBOM (software bill of materials) and sign their UKI (unified kernel image).
 
 ## License
 

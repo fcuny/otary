@@ -26,7 +26,14 @@ The test bed is [fcuny/os-images](https://github.com/fcuny/os-images): bootc ima
 | An error for an arg that nobody declares | It's a typo, and the build would only warn |
 | Files that git doesn't have are an error | The hash would miss them |
 | Each version is read with its own config | The older config is what described the older images |
-| Renovate finds new versions | It can update an `ARG` line and open the pull request |
+| Every dependency has a pin | It's a principle, not a convenience. Renovate could update some versions in a Containerfile, but scripts and several images need the same ones |
+| One JSON file per pin | Two updates don't conflict, and `git log` on the file is its history |
+| Renovate updates the pins, and `add` needs the version | Renovate already knows how to order tags, and it opens the pull requests. So `otary` has no `bump`, and no rules to order versions |
+| A pin has no value that `otary` can work out | Renovate only updates the tag and the digest. A copy of the version or a URL goes stale |
+| `otary.toml` maps each field of a pin to an arg | `plan` can then tell which images an update affects |
+| Only the values count in a hash, not the JSON file | A change to `versioning` or `accepted_move` doesn't change what a build does |
+| A moved tag is an error, accepted in the pin itself | Renovate proposes it like any other update. A flag would have to stay in the CI, or fail again after the merge |
+| `build` comes right after the pins, with no `export` command | The scripts call `podman build` themselves. `export` would only live until `build` replaces them |
 
 ## Details to get right
 
@@ -34,6 +41,11 @@ The test bed is [fcuny/os-images](https://github.com/fcuny/os-images): bootc ima
 - **Args.** Podman takes `--build-arg`, then the stage's own default, then the global one. Two stages can have different defaults for the same arg.
 - **The copy of git's index keeps its time.** With a newer one, git misses an edit made right after a `git add`.
 - **Sparse checkouts.** `git add` needs `--sparse`. Without it, git skips the changes outside the sparse folders.
+- **Annotated tags.** `git ls-remote --tags` prints two lines for them. The commit is on the one that ends in `^{}`. For bootc v1.17.7, that's `27de8cf007d639078b806018288026ddb8175476`. `f6d7e22a4acae22e4b77a28197f74f5e461c54bc` is the tag object.
+- **Image digests.** Pin the digest of the index, so that one pin works for every architecture.
+- **The files of the pins.** Two-space indentation, a fixed field order and a newline at the end. Reject unknown fields.
+- **GitHub tokens.** Never print one, and never send it to the host that a download redirects to.
+- **The Renovate config in the README** is tested with Renovate 45.53.0: the validator accepts it, and git and image pins find their updates. Finding the update of a release pin isn't tested, because it needs a token. Neither is a real pull request.
 - **Hashes.** `version` in `internal/plan` is part of each one. Change it when the same input has to give another hash.
 
 ## Tests
@@ -47,12 +59,14 @@ Unit tests don't use the network.
 Stop after each step, so that Franck can review it.
 
 1. **`plan`.** Done when it agrees with the history of `os-images`.
-2. **`build`.** To design.
-3. **The SBOM.** To design.
-4. **Signing the UKI.** To design.
+2. **`pin`.** `init`, `add`, `list` and `remove` for git, image and release pins, and the pins in `plan`. Done when a bump of bootc changes only its pin, and `plan` names it.
+3. **`build`.** To design. It gives the pins to Podman.
+4. **The pins of `os-images`,** on its `otary` branch, with the changes to its CI. This needs `build`.
+5. **Snapshot pins.** First find out what updates the date.
+6. **The SBOM.** To design.
+7. **Signing the UKI.** To design.
 
 ## Open questions
 
-- How an image that nobody changes gets its security updates.
+- What updates the date of a snapshot pin, and how it moves together with the image. Renovate may not be able to.
 - Where the results of builds and tests live, and which jobs may write them.
-- Whether versions need their own files, or can stay in the `ARG` lines.
