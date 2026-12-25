@@ -1,0 +1,14 @@
+{
+  "customManagers": [
+    {
+      "customType": "jsonata",
+      "fileFormat": "json",
+      "managerFilePatterns": ["/^pins/[^/]+\\.json$/"],
+      "matchStrings": [
+        "$[type='git'].{\"datasource\": \"git-tags\", \"depName\": url, \"packageName\": url, \"currentValue\": tag, \"currentDigest\": commit, \"versioning\": versioning}",
+        "$[type='image'].{\"datasource\": \"docker\", \"depName\": image, \"packageName\": image, \"currentValue\": tag, \"currentDigest\": digest, \"versioning\": versioning}",
+        "$[type='release'].$each(files, function($f) { {\"datasource\": \"github-release-attachments\", \"depName\": repo, \"packageName\": repo, \"currentValue\": $f.tag, \"currentDigest\": $f.sha256, \"versioning\": versioning} })"
+      ]
+    }
+  ]
+}

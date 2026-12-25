@@ -17,6 +17,7 @@ type checkout struct {
 }
 
 func newCheckout(t *testing.T) checkout {
+	t.Setenv("TMPDIR", t.TempDir()) // for the trees that a test doesn't close
 	c := checkout{t, t.TempDir()}
 	c.git("init", "-q", "-b", "main")
 	c.write("a", "a")

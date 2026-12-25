@@ -55,14 +55,11 @@ func runPlan(w io.Writer, repo, since, head string, unpinned bool) error {
 	if err != nil {
 		return err
 	}
+	defer now.Close()
 
-	text, err := now.Read(configName)
+	config, err := readConfig(now)
 	if err != nil {
 		return fmt.Errorf("%s: %w", headName, err)
-	}
-	config, err := plan.ParseConfig(text)
-	if err != nil {
-		return fmt.Errorf("%s: %w", configName, err)
 	}
 	graph, err := plan.New(now, config)
 	if err != nil {
@@ -71,17 +68,18 @@ func runPlan(w io.Writer, repo, since, head string, unpinned bool) error {
 
 	// Each version is read with its own config. An older one may not have any.
 	oldConfig, note := config, ""
-	switch oldText, err := old.Read(configName); {
+	switch c, err := readConfig(old); {
 	case errors.Is(err, gittree.ErrNotFound):
 		note = fmt.Sprintf("%s has no %s, so this uses the current one for both.", since, configName)
 	case err != nil:
-		return err
+		return fmt.Errorf("%s: %w", since, err)
 	default:
-		if oldConfig, err = plan.ParseConfig(oldText); err != nil {
-			return fmt.Errorf("%s: %s: %w", since, configName, err)
-		}
+		oldConfig = c
 	}
 	oldGraph := plan.NewPartial(old, oldConfig)
+	if err := plan.CheckPins(oldGraph, graph); err != nil {
+		return err
+	}
 
 	changed := gittree.Diff(old, now)
 	unused := slices.DeleteFunc(slices.Clone(changed), func(f string) bool {
@@ -124,6 +122,18 @@ func runPlan(w io.Writer, repo, since, head string, unpinned bool) error {
 		printList(w, "Can change without changing a hash:", slices.Sorted(maps.Keys(set)))
 	}
 	return nil
+}
+
+func readConfig(tree *gittree.Tree) (*plan.Config, error) {
+	text, err := tree.Read(configName)
+	if err != nil {
+		return nil, err
+	}
+	config, err := plan.ParseConfig(text)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", configName, err)
+	}
+	return config, nil
 }
 
 func printList(w io.Writer, title string, items []string) {

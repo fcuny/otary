@@ -6,7 +6,7 @@ It gives each image a hash of everything that its build can see: the instruction
 
 An otary is an eared seal. It's also a notary who lost a letter.
 
-**Status:** experiment. Only `otary plan` exists. The config and the hashes can still change.
+**Status:** experiment. Only `otary plan` and `otary pin` exist. The config and the hashes can still change.
 
 ## Quick start
 
@@ -70,7 +70,7 @@ Both versions have to be in the clone. The files don't have to be on disk:
 |---|---|
 | `context` | The folder with the `Containerfile`. Required. |
 | `target` | The stage to build. The default is the last one. |
-| `args` | Build args. `"image.NAME"` is another image of this file. |
+| `args` | Build args. `"image.NAME"` is another image of this file, and `"pin.NAME.FIELD"` is a value of a [pin](#pins). |
 | `contexts` | The files of each `--build-context`, such as `{ keys = ["keys/public.pem"] }`. |
 | `release_args` | Args that get another value for each release, such as a version number. **They don't count in the hash.** |
 
@@ -101,6 +101,7 @@ When `otary` can't tell what a build reads, it assumes more, not less:
 It stops with an error when:
 
 - an arg has no value, or the config sets one that no `ARG` declares
+- an arg is in both `args` and `release_args`, because its value wouldn't count
 - a `COPY` needs a file that git doesn't have, such as the output of an earlier step
 - the Containerfile uses `ONBUILD`
 
@@ -113,8 +114,6 @@ It stops with an error when:
 A hash doesn't include the architecture. Keep the results of each one apart.
 
 ## Pins
-
-**Planned. None of this section exists yet.**
 
 A pin is a small JSON file that says exactly which version of a dependency you use. Every dependency gets one, and it's the only place with that version. `otary` writes the first version of the file, and [Renovate](https://docs.renovatebot.com) updates it. `otary plan` then says which images the update affects.
 
@@ -129,30 +128,40 @@ path = "pins"
 
 It also prints the [config for Renovate](#updates-with-renovate). It fails if `otary.toml` already has a `[pin]` section.
 
+Like `plan`, every `pin` command takes `-C` or `--repo DIR`.
+
 ### `otary pin add NAME`
 
 Finds the commit, the digest or the checksum of the version that you give, and writes `NAME.json`. It fails if the file exists.
 
 ```console
 $ otary pin add bootc --git https://github.com/bootc-dev/bootc --tag v1.17.5
+bootc  v1.17.5  ddac66f78d36
 $ otary pin add debian --image docker.io/library/debian:forky
+debian  forky  d284dd278f6a
 $ otary pin add caddy --release caddyserver/caddy --tag v2.11.9 \
     --file amd64=caddy_2.11.9_linux_amd64.deb
-$ otary pin add debian-snapshot --snapshot https://snapshot.debian.org/archive/debian \
-    --date 20261220T000000Z
+caddy  v2.11.9  bbea4aeaadc8
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--git URL` | A git repository. Needs `--tag`. |
-| `--image REF` | A container image, with its tag. |
+| `--image REF` | A container image, with its registry and its tag. |
 | `--release OWNER/REPO` | Files of a GitHub release. Needs `--tag` and `--file`. |
 | `--file ARCH=NAME` | The file for an architecture. Repeat it for several. |
-| `--snapshot URL` | A dated copy of a package archive. Needs `--date`. |
 
 You always give the version. `otary` doesn't look for the latest one: that's Renovate's job.
 
 Names use lowercase letters, digits and hyphens, and start with a letter.
+
+`otary` uses the credentials that you already have:
+
+- **git:** it runs `git`, so your SSH keys and credential helpers work.
+- **Registries:** your Docker or Podman login.
+- **GitHub releases:** `GH_TOKEN`, `GITHUB_TOKEN`, or your `gh` login. A public repository doesn't need any.
+
+The checksum of a release file is the one that GitHub publishes, so `otary` doesn't download the file. GitHub only has them for files from June 2025 or later.
 
 ### Using a pin
 
@@ -181,7 +190,8 @@ args = { DEBIAN = "pin.debian.ref", BOOTC_VERSION = "pin.bootc.tag", BOOTC_COMMI
 | git | `tag`, `version`, `commit` |
 | image | `ref`, `tag`, `digest` |
 | release | `tag`, `version`, `sha256.ARCH` |
-| snapshot | `date` |
+
+**A tag alone is an error.** An image that uses the `tag` or the `version` of a pin also has to use its `commit`, its `digest` or `ref`, or a `sha256`. The tag can move, and the hash wouldn't change. Check that value in the build, as above.
 
 `version` is the tag without its leading `v`. `ref` is the image with its digest, such as `docker.io/library/debian@sha256:...`. Neither is in the file, because Renovate wouldn't update it.
 
@@ -194,7 +204,7 @@ Shows each pin, and the images and tests that use it. It uses no network.
 ```console
 $ otary pin list
 bootc   v1.17.5  ddac66f78d36  image.bootc
-caddy   v2.11.9  bbea4aeaadc8  image.blog
+caddy   v2.11.9  bbea4aeaadc8  image.web
 debian  forky    d284dd278f6a  image.bootc, test.blog
 ```
 
@@ -235,14 +245,6 @@ Deletes the file. It refuses while something uses the pin, and says what.
 }
 ```
 
-```json
-{
-  "type": "snapshot",
-  "url": "https://snapshot.debian.org/archive/debian",
-  "date": "20261220T000000Z"
-}
-```
-
 Each file of a release has its own `tag`, because Renovate can't update one tag for several checksums. They have to be the same.
 
 A git, image or release pin can also have a `versioning` field. `otary` ignores it. It tells Renovate how to order the tags, for a project that doesn't follow semver. k0s needs it:
@@ -255,7 +257,7 @@ So does a fork, to follow only its own tags and not the ones of the original pro
 
 ### Updates with Renovate
 
-This is the config that `init` prints, with the folder from `[pin]`:
+This is the config that `init` prints. If you move the pins to another folder, change it here too:
 
 ```json
 {
@@ -274,7 +276,7 @@ This is the config that `init` prints, with the folder from `[pin]`:
 }
 ```
 
-Release pins need Renovate to have a GitHub token. Snapshot pins aren't in this config: nothing updates them yet.
+Release pins need Renovate to have a GitHub token.
 
 An update changes only the pin, so two updates don't conflict. In a pull request, `otary plan` names the pin:
 
@@ -300,6 +302,7 @@ A skip says that nothing changed since that commit. It doesn't say that its test
 - `otary.toml` uses a pin or a field that doesn't exist.
 - A pin has a field that `otary` doesn't know, or misses one.
 - The files of a release have different tags.
+- An image uses the tag of a pin, but not what the tag stands for.
 - A release has a new tag, but a file kept its checksum. Renovate does that when the new release lacks the file.
 - **A tag moved:** a git or release pin has the same tag, but another commit or checksum.
 
@@ -313,11 +316,25 @@ A moved tag is a mistake or an attack, and Renovate proposes it like any other u
 
 It accepts only that one. Renovate never writes this field, so it shows in the review that a person did.
 
+It also accepts a file that is the same in two releases, such as a public key. Check that the new release has the file first. The field then stays valid until the checksum changes, so a later release without the file isn't an error in `plan`. The download fails instead.
+
 The tag of an image can move: that's how `forky` gets its updates, and the digest says which one you use.
 
 ### Package snapshots
 
+**Planned. This section doesn't exist yet.**
+
 `apt-get install` gives the latest packages, and a hash can't see that. With a snapshot, the packages depend only on the date. A new date then builds every image that uses it, and that's how an image gets its security updates.
+
+The date would be a pin too:
+
+```json
+{
+  "type": "snapshot",
+  "url": "https://snapshot.debian.org/archive/debian",
+  "date": "20261220T000000Z"
+}
+```
 
 Write the URL of the snapshot in the apt sources, with the date from the pin:
 
@@ -337,7 +354,7 @@ A pin proves that you get the same bytes every time. It doesn't prove that they 
 
 ## Next
 
-After the pins, `otary` should also build the images, write their SBOM (software bill of materials) and sign their UKI (unified kernel image).
+`otary` should also build the images, write their SBOM (software bill of materials) and sign their UKI (unified kernel image).
 
 ## License
 
