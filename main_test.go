@@ -30,9 +30,18 @@ func (r testRepo) write(name, text string) {
 	}
 }
 
+func (r testRepo) read(name string) string {
+	r.t.Helper()
+	text, err := os.ReadFile(filepath.Join(r.dir, name))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return string(text)
+}
+
 func (r testRepo) git(args ...string) string {
 	r.t.Helper()
-	args = append([]string{"-C", r.dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)
+	args = append([]string{"-C", r.dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"}, args...)
 	out, err := exec.Command("git", args...).CombinedOutput()
 	if err != nil {
 		r.t.Fatalf("git %q: %v: %s", args, err, out)

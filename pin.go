@@ -1,9 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -11,8 +16,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"fcuny.net/otary/internal/gittree"
+	"fcuny.net/otary/internal/pin"
 	"fcuny.net/otary/internal/plan"
+	"fcuny.net/otary/internal/source"
 )
+
+// pinSection is what init adds to the config. pin.RenovateConfig has the same folder.
+const pinSection = "[pin]\npath = \"pins\"\n"
 
 func newPinCommand() *cobra.Command {
 	var repo string
@@ -27,7 +37,180 @@ func newPinCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE:  func(cmd *cobra.Command, _ []string) error { return listPins(cmd.OutOrStdout(), repo) },
 	})
+	cmd.AddCommand(&cobra.Command{
+		Use:   "init",
+		Short: "Add the folder for the pins to " + configName + ", and print the config for Renovate",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return initPins(cmd.OutOrStdout(), cmd.ErrOrStderr(), repo)
+		},
+	})
+	cmd.AddCommand(newPinAddCommand(&repo))
+	cmd.AddCommand(&cobra.Command{
+		Use:   "remove NAME",
+		Short: "Delete a pin that nothing uses",
+		Args:  cobra.ExactArgs(1),
+		RunE:  func(_ *cobra.Command, args []string) error { return removePin(repo, args[0]) },
+	})
 	return cmd
+}
+
+func newPinAddCommand(repo *string) *cobra.Command {
+	var gitURL, image, release, tag string
+	var files []string
+	cmd := &cobra.Command{
+		Use:   "add NAME",
+		Short: "Pin a version of a dependency",
+		Example: `  otary pin add bootc --git https://github.com/bootc-dev/bootc --tag v1.17.5
+  otary pin add debian --image docker.io/library/debian:forky
+  otary pin add caddy --release caddyserver/caddy --tag v2.11.9 --file amd64=caddy_2.11.9_linux_amd64.deb`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			byArch, err := parseFiles(files)
+			if err != nil {
+				return err
+			}
+			var find func(context.Context) (*pin.Pin, error)
+			switch {
+			case image != "" && (tag != "" || len(files) > 0):
+				return fmt.Errorf("--image only needs the image with its tag")
+			case image != "":
+				find = func(ctx context.Context) (*pin.Pin, error) { return source.Image(ctx, image) }
+			case tag == "":
+				return fmt.Errorf("--git and --release need --tag")
+			case gitURL != "" && len(files) > 0:
+				return fmt.Errorf("--file is for --release")
+			case gitURL != "":
+				find = func(ctx context.Context) (*pin.Pin, error) { return source.Git(ctx, gitURL, tag) }
+			case len(files) == 0:
+				return fmt.Errorf("--release needs --file")
+			default:
+				find = func(ctx context.Context) (*pin.Pin, error) { return source.Release(ctx, release, tag, byArch) }
+			}
+			return addPin(cmd.Context(), cmd.OutOrStdout(), *repo, args[0], find)
+		},
+	}
+	cmd.Flags().StringVar(&gitURL, "git", "", "the URL of a git repository")
+	cmd.Flags().StringVar(&image, "image", "", "a container image, with its tag")
+	cmd.Flags().StringVar(&release, "release", "", "the OWNER/REPO of a GitHub release")
+	cmd.Flags().StringVar(&tag, "tag", "", "the tag of the git repository or of the release")
+	cmd.Flags().StringArrayVar(&files, "file", nil, "ARCH=NAME, a file of the release. Repeat it for several architectures")
+	cmd.MarkFlagsOneRequired("git", "image", "release")
+	cmd.MarkFlagsMutuallyExclusive("git", "image", "release")
+	return cmd
+}
+
+func parseFiles(files []string) (map[string]string, error) {
+	byArch := map[string]string{}
+	for _, f := range files {
+		arch, name, ok := strings.Cut(f, "=")
+		if !ok || arch == "" || name == "" {
+			return nil, fmt.Errorf("--file %s: use ARCH=NAME", f)
+		}
+		if byArch[arch] != "" {
+			return nil, fmt.Errorf("--file has %s twice", arch)
+		}
+		byArch[arch] = name
+	}
+	return byArch, nil
+}
+
+func initPins(w, messages io.Writer, repo string) error {
+	root, err := gittree.Root(repo)
+	if err != nil {
+		return err
+	}
+	file := filepath.Join(root, configName)
+	text, err := os.ReadFile(file)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	section := pinSection
+	if len(text) > 0 {
+		config, err := plan.ParseConfig(text)
+		if err != nil {
+			return fmt.Errorf("%s: %w", configName, err)
+		}
+		if config.Pin != nil {
+			return fmt.Errorf("%s already has a [pin] section", configName)
+		}
+		section = "\n" + section
+		if !strings.HasSuffix(string(text), "\n") {
+			section = "\n" + section
+		}
+	}
+	f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(section)
+	if err := errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	fmt.Fprintf(messages, "Added [pin] to %s. Add this to the config of Renovate:\n\n", configName)
+	_, err = io.WriteString(w, pin.RenovateConfig)
+	return err
+}
+
+func addPin(ctx context.Context, w io.Writer, repo, name string, find func(context.Context) (*pin.Pin, error)) error {
+	path, _, err := pinPath(repo, name)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("the pin %s already exists", name)
+	}
+	p, err := find(ctx)
+	if err != nil {
+		return err
+	}
+	if err := p.Check(); err != nil {
+		return err
+	}
+	text, err := p.Encode()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, text, 0o644); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "%s  %s  %s\n", name, p.Version(), p.ID())
+	return nil
+}
+
+func removePin(repo, name string) error {
+	path, users, err := pinPath(repo, name)
+	if err != nil {
+		return err
+	}
+	if len(users) > 0 {
+		return fmt.Errorf("the pin %s is used by %s", name, strings.Join(users, ", "))
+	}
+	if err := os.Remove(path); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("there is no pin %s", name)
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
+// pinPath returns where a pin is on disk, and what uses it.
+func pinPath(repo, name string) (path string, users []string, err error) {
+	if err := pin.CheckName(name); err != nil {
+		return "", nil, err
+	}
+	root, err := gittree.Root(repo)
+	if err != nil {
+		return "", nil, err
+	}
+	tree, config, err := pinConfig(repo)
+	if err != nil {
+		return "", nil, err
+	}
+	return filepath.Join(root, config.PinFile(name)), config.PinUsers(name), tree.Close()
 }
 
 // pinConfig reads the config of the working tree. It fails if the config doesn't say where the pins are.

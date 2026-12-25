@@ -3,6 +3,7 @@ package pin
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,11 @@ import (
 	"slices"
 	"strings"
 )
+
+// RenovateConfig makes Renovate update the pins in the folder pins.
+//
+//go:embed for-renovate.json
+var RenovateConfig string
 
 // The types of pin.
 const (

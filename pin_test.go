@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"fcuny.net/otary/internal/pin"
 )
 
 var (
@@ -56,5 +58,104 @@ func TestPinsInPlanAndList(t *testing.T) {
 	}
 	if left, err := os.ReadDir(tmp); err != nil || len(left) > 0 {
 		t.Errorf("left in the temporary folder: %v %v", left, err)
+	}
+}
+
+func TestPinCommands(t *testing.T) {
+	upstream := newRepo(t)
+	upstream.write("file", "x")
+	upstream.commit("first")
+	upstream.git("tag", "v1.0.0")
+	commit := strings.TrimSpace(upstream.git("rev-parse", "HEAD"))
+
+	r := newRepo(t)
+	fails := func(want string, args ...string) {
+		t.Helper()
+		if _, err := r.otary(args...); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v, want %q", args, err, want)
+		}
+	}
+	add := []string{"pin", "add", "tool", "--git", upstream.dir, "--tag", "v1.0.0"}
+	fails("otary.toml", add...) // no config yet
+
+	config, err := r.otary("pin", "init")
+	if err != nil || config != pin.RenovateConfig {
+		t.Fatalf("got %v\n%s", err, config)
+	}
+	if got := r.read("otary.toml"); got != pinSection {
+		t.Errorf("got %q", got)
+	}
+	fails("already has a [pin] section", "pin", "init")
+
+	got, err := r.otary(add...)
+	if want := "tool  v1.0.0  " + commit[:12] + "\n"; err != nil || got != want {
+		t.Fatalf("got %v %q, want %q", err, got, want)
+	}
+	want := strings.Replace(toolPin("v1.0.0", commit), "https://example.com/tool", upstream.dir, 1)
+	if got := r.read("pins/tool.json"); got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	fails("already exists", add...)
+	fails("has no tag v9", "pin", "add", "other", "--git", upstream.dir, "--tag", "v9")
+	if _, err := os.Stat(r.dir + "/pins/other.json"); err == nil {
+		t.Error("add wrote a pin that it didn't find")
+	}
+
+	r.write("otary.toml", r.read("otary.toml")+"[image.base]\ncontext = \"base\"\nargs = { TOOL = \"pin.tool.tag\" }\n")
+	fails("used by image.base", "pin", "remove", "tool")
+	r.read("pins/tool.json")
+	r.write("otary.toml", pinSection)
+	if _, err := r.otary("pin", "remove", "tool"); err != nil {
+		t.Error(err)
+	}
+	fails("there is no pin tool", "pin", "remove", "tool")
+	fails("can't be the name of a pin", "pin", "remove", "../otary")
+}
+
+func TestPinAddFlags(t *testing.T) {
+	r := newRepo(t)
+	for want, args := range map[string]string{
+		"at least one of the flags": "",
+		"none of the others can be": "--git u --image i",
+		"need --tag":                "--git u",
+		"only needs the image":      "--image i:t --tag t",
+		"--file is for --release":   "--git u --tag t --file amd64=f",
+		"needs --file":              "--release o/r --tag t",
+		"use ARCH=NAME":             "--release o/r --tag t --file f",
+		"has amd64 twice":           "--release o/r --tag t --file amd64=f --file amd64=g",
+	} {
+		if _, err := r.otary(append([]string{"pin", "add", "x"}, strings.Fields(args)...)...); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want %q", args, err, want)
+		}
+	}
+}
+
+// init adds to a config that someone else wrote, and doesn't touch the rest.
+func TestPinInitKeepsTheConfig(t *testing.T) {
+	const config = "# A comment.\n[image.base]\ncontext = \"base\""
+	r := newRepo(t)
+	r.write("otary.toml", config)
+	if _, err := r.otary("pin", "init"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := r.read("otary.toml"), config+"\n\n"+pinSection; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if _, err := r.otary("pin", "list"); err != nil {
+		t.Error(err)
+	}
+	r.write("otary.toml", "[image.base]\n")
+	if _, err := r.otary("pin", "init"); err == nil || r.read("otary.toml") != "[image.base]\n" {
+		t.Errorf("a config with an error: got %v", err)
+	}
+}
+
+func TestReadmeHasTheRenovateConfig(t *testing.T) {
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(readme), "```json\n"+pin.RenovateConfig+"```\n") {
+		t.Error("README.md and for-renovate.json aren't the same")
 	}
 }

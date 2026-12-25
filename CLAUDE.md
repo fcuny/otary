@@ -44,22 +44,23 @@ The test bed is [fcuny/os-images](https://github.com/fcuny/os-images): bootc ima
 - **Annotated tags.** `git ls-remote --tags` prints two lines for them. The commit is on the one that ends in `^{}`. For bootc v1.17.7, that's `27de8cf007d639078b806018288026ddb8175476`. `f6d7e22a4acae22e4b77a28197f74f5e461c54bc` is the tag object.
 - **Image digests.** Pin the digest of the index, so that one pin works for every architecture.
 - **The files of the pins.** Two-space indentation, a fixed field order and a newline at the end. Reject unknown fields.
-- **GitHub tokens.** Never print one, and never send it to the host that a download redirects to.
+- **GitHub tokens.** Never print one, and only send it to the GitHub API. `otary` takes the checksums from the API, so it never follows the redirect of a download.
 - **The Renovate config in the README** is tested with Renovate 45.53.0: the validator accepts it, and git and image pins find their updates. Finding the update of a release pin isn't tested, because it needs a token. Neither is a real pull request.
+- **A new tag with an old checksum** is an error in a release pin. Renovate keeps the checksum when the new release lacks the file.
 - **Hashes.** `version` in `internal/plan` is part of each one. Change it when the same input has to give another hash.
 
 ## Tests
 
 `TestEveryFile` and `TestEveryInstruction` change one thing at a time in a small repository, and check what notices. When you add a kind of input, add it to that repository first. Then break the code on purpose, and check that a test fails.
 
-Unit tests don't use the network.
+Unit tests don't use the network. They use a git repository in a temporary folder, an in-memory registry and a fake GitHub.
 
 ## Order of work
 
 Stop after each step, so that Franck can review it.
 
-1. **`plan`.** Done when it agrees with the history of `os-images`.
-2. **`pin`.** `init`, `add`, `list` and `remove` for git, image and release pins, and the pins in `plan`. Done when a bump of bootc changes only its pin, and `plan` names it.
+1. **`plan`.** Done.
+2. **`pin`.** Done. `init`, `add`, `list` and `remove` for git, image and release pins, and the pins in `plan`.
 3. **`build`.** To design. It gives the pins to Podman.
 4. **The pins of `os-images`,** on its `otary` branch, with the changes to its CI. This needs `build`.
 5. **Snapshot pins.** First find out what updates the date.
