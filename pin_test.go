@@ -21,8 +21,8 @@ func TestPinsInPlanAndList(t *testing.T) {
 	tmp := t.TempDir()
 	r := newRepo(t)
 	t.Setenv("TMPDIR", tmp)
-	r.write("otary.toml", "[pin]\npath = \"pins\"\n[image.base]\ncontext = \"base\"\nargs = { TOOL = \"pin.tool.tag\" }\n")
-	r.write("base/Containerfile", "FROM scratch\nARG TOOL\nRUN get $TOOL\n")
+	r.write("otary.toml", "[pin]\npath = \"pins\"\n[image.base]\ncontext = \"base\"\nargs = { TOOL = \"pin.tool.tag\", COMMIT = \"pin.tool.commit\" }\n")
+	r.write("base/Containerfile", "FROM scratch\nARG TOOL\nARG COMMIT\nRUN get $TOOL $COMMIT\n")
 	r.write("pins/tool.json", toolPin("v1.0.0", commitA))
 	r.write("pins/spare.json", toolPin("v3.0.0", commitB))
 

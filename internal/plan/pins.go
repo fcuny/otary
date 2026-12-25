@@ -126,6 +126,28 @@ func (g *Graph) args(image Image) (map[string]string, error) {
 	return args, nil
 }
 
+// checkTags fails when a build uses the tag of a pin, but not what the tag stands for. A tag can move,
+// and the hash would stay the same.
+func (g *Graph) checkTags(n *Node, image Image) error {
+	tags, exact := map[string]string{}, map[string]bool{}
+	for _, in := range sorted(n.pins) {
+		name, field, _ := pinRef(image.Args[in.Name])
+		if field == "tag" || field == "version" {
+			tags[name] = in.Name + " uses " + image.Args[in.Name]
+		} else {
+			exact[name] = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(tags)) {
+		if !exact[name] {
+			fields := g.pins[name].ExactFields()
+			return fmt.Errorf("%s, but nothing in the build uses %s%s.%s. A tag can move, and the hash wouldn't change",
+				tags[name], pinPrefix, name, strings.Join(fields, " or "+pinPrefix+name+"."))
+		}
+	}
+	return nil
+}
+
 // CheckPins fails when an update of a pin needs a person.
 func CheckPins(old, now *Graph) error {
 	errs := map[string]error{}

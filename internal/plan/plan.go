@@ -157,6 +157,9 @@ func (g *Graph) read(n *Node) (needs []string, err error) {
 			needs = append(needs, ref)
 		}
 	}
+	if err := g.checkTags(n, image); err != nil {
+		return nil, err
+	}
 	for _, p := range reads.Paths {
 		if err := g.contextFiles(n, image.Context, p); err != nil {
 			return nil, fmt.Errorf("%s: %w", file, err)

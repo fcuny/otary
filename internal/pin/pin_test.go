@@ -133,6 +133,10 @@ func TestCheckUpdate(t *testing.T) {
 	elsewhere.URL = "https://example.com/fork"
 	acceptedFile := release("v1", a, a)
 	acceptedFile.Files["arm64"] = File{Tag: "v1", SHA256: a, AcceptedMove: a}
+	sameFile := release("v2", b, b)
+	sameFile.Files["arm64"] = File{Tag: "v2", SHA256: b, AcceptedMove: b}
+	otherFile := release("v2", b, b)
+	otherFile.Files["arm64"] = File{Tag: "v2", SHA256: b, AcceptedMove: a}
 	for name, tc := range map[string]struct {
 		old, now *Pin
 		want     string // empty: the update is fine
@@ -148,6 +152,8 @@ func TestCheckUpdate(t *testing.T) {
 		"a changed file":                  {release("v1", a, b), release("v1", a, a), "checksum for arm64"},
 		"an accepted file":                {release("v1", a, b), acceptedFile, ""},
 		"a release without the arm64 one": {release("v1", a, b), release("v2", b, b), "still the one of v1"},
+		"the same file in both, accepted": {release("v1", a, b), sameFile, ""},
+		"another file accepted":           {release("v1", a, b), otherFile, "set accepted_move to the checksum"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := CheckUpdate(tc.old, tc.now)

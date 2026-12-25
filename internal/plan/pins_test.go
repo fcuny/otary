@@ -124,6 +124,31 @@ func TestPinErrors(t *testing.T) {
 	}
 }
 
+// A tag can move. An image that only uses the tag would then keep its hash.
+func TestTagWithoutWhatItStandsFor(t *testing.T) {
+	config := func(from, to string) map[string]string {
+		return map[string]string{"otary.toml": strings.Replace(pinned["otary.toml"], from, to, 1)}
+	}
+	inVain := map[string]string{"base/Containerfile": "ARG DEBIAN\nFROM scratch AS unused\nARG TOOL_COMMIT\nFROM ${DEBIAN}\nARG TOOL\nRUN clone $TOOL\n"} // only a stage that nobody needs has the commit
+	for name, tc := range map[string]struct {
+		changes map[string]string
+		want    string
+	}{
+		"a git tag":            {config("pin.tool.commit", "x"), "image.base: TOOL uses pin.tool.tag, but nothing in the build uses pin.tool.commit"},
+		"an image tag":         {config("pin.debian.ref", "pin.debian.tag"), "DEBIAN uses pin.debian.tag, but nothing in the build uses pin.debian.ref or pin.debian.digest"},
+		"a release version":    {config("pin.web.sha256.arm64", "x"), "VERSION uses pin.web.version, but nothing in the build uses pin.web.sha256.ARCH"},
+		"a commit in vain":     {inVain, "image.base: TOOL uses pin.tool.tag"},
+		"another pin's commit": {config("pin.tool.commit", "pin.unused.commit"), "image.base: TOOL uses pin.tool.tag"},
+		"a commit alone":       {config("pin.tool.tag", "v1.0.0"), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := build(withPins(tc.changes)); (err == nil) != (tc.want == "") || (err != nil && !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestCheckPins(t *testing.T) {
 	old, now := graph(t, pinned), graph(t, withPins(bump("tool", commitA, commitB)))
 	if err := CheckPins(old, now); err == nil || !strings.Contains(err.Error(), "deps/pins/tool.json: the tag v1.0.0 moved") {

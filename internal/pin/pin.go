@@ -43,7 +43,7 @@ type Pin struct {
 type File struct {
 	Tag          string `json:"tag"` // the same in all files. Renovate can't update one tag for several checksums
 	SHA256       string `json:"sha256"`
-	AcceptedMove string `json:"accepted_move,omitempty"`
+	AcceptedMove string `json:"accepted_move,omitempty"` // the checksum that a person checked
 }
 
 var (
@@ -197,6 +197,11 @@ func (p *Pin) Field(name string) (string, error) {
 	return "", fmt.Errorf("it has no field %s, only %s", name, strings.Join(names, ", "))
 }
 
+// ExactFields lists the fields that say what the tag stands for.
+func (p *Pin) ExactFields() []string {
+	return map[string][]string{Git: {"commit"}, Image: {"ref", "digest"}, Release: {"sha256.ARCH"}}[p.Type]
+}
+
 // source is what the pin follows.
 func (p *Pin) source() string { return p.URL + p.Image + p.Repo }
 
@@ -246,8 +251,8 @@ func CheckUpdate(old, now *Pin) error {
 			if err := moved("checksum for "+arch, was.SHA256, is.SHA256, is.AcceptedMove); err != nil {
 				return err
 			}
-		} else if was.SHA256 == is.SHA256 {
-			return fmt.Errorf("the checksum for %s is still the one of %s, not of %s: that release may not have the file", arch, was.Tag, is.Tag)
+		} else if was.SHA256 == is.SHA256 && is.AcceptedMove != is.SHA256 {
+			return fmt.Errorf("the checksum for %s is still the one of %s: %s may not have the file. If it has the same one, set accepted_move to the checksum", arch, was.Tag, is.Tag)
 		}
 	}
 	return nil

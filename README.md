@@ -191,6 +191,8 @@ args = { DEBIAN = "pin.debian.ref", BOOTC_VERSION = "pin.bootc.tag", BOOTC_COMMI
 | image | `ref`, `tag`, `digest` |
 | release | `tag`, `version`, `sha256.ARCH` |
 
+**A tag alone is an error.** An image that uses the `tag` or the `version` of a pin also has to use its `commit`, its `digest` or `ref`, or a `sha256`. The tag can move, and the hash wouldn't change. Check that value in the build, as above.
+
 `version` is the tag without its leading `v`. `ref` is the image with its digest, such as `docker.io/library/debian@sha256:...`. Neither is in the file, because Renovate wouldn't update it.
 
 A script can read the JSON file. If a test does, add the file to the `files` of that test.
@@ -300,6 +302,7 @@ A skip says that nothing changed since that commit. It doesn't say that its test
 - `otary.toml` uses a pin or a field that doesn't exist.
 - A pin has a field that `otary` doesn't know, or misses one.
 - The files of a release have different tags.
+- An image uses the tag of a pin, but not what the tag stands for.
 - A release has a new tag, but a file kept its checksum. Renovate does that when the new release lacks the file.
 - **A tag moved:** a git or release pin has the same tag, but another commit or checksum.
 
@@ -312,6 +315,8 @@ A moved tag is a mistake or an attack, and Renovate proposes it like any other u
 ```
 
 It accepts only that one. Renovate never writes this field, so it shows in the review that a person did.
+
+It also accepts a file that is the same in two releases, such as a public key. Check that the new release has the file first. The field then stays valid until the checksum changes, so a later release without the file isn't an error in `plan`. The download fails instead.
 
 The tag of an image can move: that's how `forky` gets its updates, and the digest says which one you use.
 

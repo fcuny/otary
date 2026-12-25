@@ -32,6 +32,7 @@ The test bed is [fcuny/os-images](https://github.com/fcuny/os-images): bootc ima
 | A pin has no value that `otary` can work out | Renovate only updates the tag and the digest. A copy of the version or a URL goes stale |
 | `otary.toml` maps each field of a pin to an arg | `plan` can then tell which images an update affects |
 | Only the values count in a hash, not the JSON file | A change to `versioning` or `accepted_move` doesn't change what a build does |
+| A tag without its commit, digest or checksum is an error | An accepted move changes only those, so the image would get a wrong skip |
 | A moved tag is an error, accepted in the pin itself | Renovate proposes it like any other update. A flag would have to stay in the CI, or fail again after the merge |
 | `build` comes right after the pins, with no `export` command | The scripts call `podman build` themselves. `export` would only live until `build` replaces them |
 
@@ -46,7 +47,7 @@ The test bed is [fcuny/os-images](https://github.com/fcuny/os-images): bootc ima
 - **The files of the pins.** Two-space indentation, a fixed field order and a newline at the end. Reject unknown fields.
 - **GitHub tokens.** Never print one, and only send it to the GitHub API. `otary` takes the checksums from the API, so it never follows the redirect of a download.
 - **The Renovate config in the README** is tested with Renovate 45.53.0: the validator accepts it, and git and image pins find their updates. Finding the update of a release pin isn't tested, because it needs a token. Neither is a real pull request.
-- **A new tag with an old checksum** is an error in a release pin. Renovate keeps the checksum when the new release lacks the file.
+- **A new tag with an old checksum** is an error in a release pin. Renovate keeps the checksum when the new release lacks the file. `accepted_move` accepts it, for a file that is the same in both.
 - **Hashes.** `version` in `internal/plan` is part of each one. Change it when the same input has to give another hash.
 
 ## Tests
