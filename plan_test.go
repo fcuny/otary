@@ -1,50 +1,23 @@
 package main
 
 import (
-	"bytes"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 )
 
 func TestPlanCommand(t *testing.T) {
-	dir := t.TempDir()
-	write := func(name, text string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	git := func(args ...string) {
-		t.Helper()
-		args = append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)
-		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
-			t.Fatalf("git %q: %v: %s", args, err, out)
-		}
-	}
+	r := newRepo(t)
 	plan := func(args ...string) (string, error) {
-		var out bytes.Buffer
-		cmd := newCommand()
-		cmd.SetArgs(append([]string{"plan", "-C", dir}, args...))
-		cmd.SetOut(&out)
-		cmd.SetErr(&out)
-		err := cmd.Execute()
-		return regexp.MustCompile(`[0-9a-f]{12}`).ReplaceAllString(out.String(), "HASH"), err
+		out, err := r.otary(append([]string{"plan"}, args...)...)
+		return regexp.MustCompile(`[0-9a-f]{12}`).ReplaceAllString(out, "HASH"), err
 	}
 
-	write("base/Containerfile", "ARG VERSION=v1\nFROM debian\nARG VERSION\nCOPY rootfs /\n")
-	write("base/rootfs/file", "x")
-	write("app/Containerfile", "ARG BASE\nFROM ${BASE}\n")
-	git("init", "-q", "-b", "main")
-	git("add", "--all")
-	git("commit", "-q", "-m", "without a config")
-	write("otary.toml", "[image.base]\ncontext = \"base\"\n[image.app]\ncontext = \"app\"\nargs = { BASE = \"image.base\" }\n[test.app]\nimages = [\"app\"]\n")
+	r.write("base/Containerfile", "ARG VERSION=v1\nFROM debian\nARG VERSION\nCOPY rootfs /\n")
+	r.write("base/rootfs/file", "x")
+	r.write("app/Containerfile", "ARG BASE\nFROM ${BASE}\n")
+	r.commit("without a config")
+	r.write("otary.toml", "[image.base]\ncontext = \"base\"\n[image.app]\ncontext = \"app\"\nargs = { BASE = \"image.base\" }\n[test.app]\nimages = [\"app\"]\n")
 
 	got, err := plan("--since", "main")
 	want := `main to the working tree: 1 file changed
@@ -58,10 +31,9 @@ test.app    skip   HASH
 		t.Errorf("got %v\n%s\nwant\n%s", err, got, want)
 	}
 
-	git("add", "--all")
-	git("commit", "-q", "-m", "with a config")
-	write("base/Containerfile", "ARG VERSION=v2\nFROM debian\nARG VERSION\nCOPY rootfs /\n")
-	write("README.md", "x")
+	r.commit("with a config")
+	r.write("base/Containerfile", "ARG VERSION=v2\nFROM debian\nARG VERSION\nCOPY rootfs /\n")
+	r.write("README.md", "x")
 	got, err = plan("--since", "main", "--unpinned")
 	want = `main to the working tree: 2 files changed, 1 used by no image or test
 

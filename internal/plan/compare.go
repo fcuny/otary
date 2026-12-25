@@ -5,6 +5,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"fcuny.net/otary/internal/pin"
 )
 
 // Row says what to do with an image or a test.
@@ -98,6 +100,7 @@ func (c *comparison) own(name string) []string {
 	}
 	var changes, files, config []string
 	instructions := false
+	updated := map[string]bool{} // the pins that already have their change in the list
 	both := maps.Clone(o.Inputs)
 	maps.Copy(both, n.Inputs)
 	for _, in := range sorted(both) {
@@ -108,7 +111,17 @@ func (c *comparison) own(name string) []string {
 		}
 		switch in.Kind {
 		case kindArg:
+			update := ""
+			name := n.pins[in]
+			if name != "" && name == o.pins[in] {
+				update = pin.Change(c.old.pins[name], c.now.pins[name]) // empty if the config uses another field
+			}
 			switch {
+			case update != "":
+				if !updated[name] {
+					updated[name] = true
+					changes = append(changes, name+" "+update)
+				}
 			case had && has:
 				changes = append(changes, fmt.Sprintf("%s %s -> %s", in.Name, was, is))
 			case has:

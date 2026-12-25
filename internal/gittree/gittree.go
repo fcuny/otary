@@ -22,6 +22,15 @@ var ErrNotFound = errors.New("no such file")
 type Tree struct {
 	files map[string]string // path: mode, type and object name
 	read  func(object string) ([]byte, error)
+	tmp   string // the objects that only this tree has
+}
+
+// Close removes what Worktree wrote outside of the checkout.
+func (t *Tree) Close() error {
+	if t.tmp == "" {
+		return nil
+	}
+	return os.RemoveAll(t.tmp)
 }
 
 // Open reads the tree of a commit, a branch or a tag.
@@ -33,8 +42,14 @@ func Open(repo, ref string) (*Tree, error) {
 	return load(repo, nil, strings.TrimSpace(string(id)))
 }
 
-// Worktree reads the files on disk, except the ones that git ignores.
-func Worktree(repo string) (*Tree, error) {
+// Root is the folder at the top of the checkout.
+func Root(repo string) (string, error) {
+	out, err := git(repo, nil, "rev-parse", "--show-toplevel")
+	return strings.TrimSuffix(string(out), "\n"), err
+}
+
+// Worktree reads the files on disk, except the ones that git ignores. Close the tree after use.
+func Worktree(repo string) (_ *Tree, err error) {
 	out, err := git(repo, nil, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "index", "--git-path", "objects")
 	if err != nil {
 		return nil, err
@@ -50,7 +65,11 @@ func Worktree(repo string) (*Tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(tmp)
+	defer func() {
+		if err != nil {
+			os.RemoveAll(tmp)
+		}
+	}()
 	tmpIndex := filepath.Join(tmp, "index")
 	switch err := copyIndex(index, tmpIndex); {
 	case errors.Is(err, fs.ErrNotExist): // nothing was ever added
@@ -71,21 +90,7 @@ func Worktree(repo string) (*Tree, error) {
 		return nil, err
 	}
 
-	// The temporary objects go away with this function, so read the text files that a plan can need now.
-	texts := map[string][]byte{}
-	for name, meta := range t.files {
-		if base := path.Base(name); base == "Containerfile" || name == "otary.toml" {
-			if texts[object(meta)], err = t.read(object(meta)); err != nil {
-				return nil, err
-			}
-		}
-	}
-	t.read = func(o string) ([]byte, error) {
-		if text, ok := texts[o]; ok {
-			return text, nil
-		}
-		return nil, fmt.Errorf("object %s wasn't read from the working tree", o)
-	}
+	t.tmp = tmp
 	return t, nil
 }
 

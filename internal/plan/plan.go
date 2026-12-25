@@ -14,6 +14,7 @@ import (
 
 	"fcuny.net/otary/internal/containerfile"
 	"fcuny.net/otary/internal/gittree"
+	"fcuny.net/otary/internal/pin"
 )
 
 // version is part of every hash. Change it when the same input has to give another hash.
@@ -36,6 +37,8 @@ type Node struct {
 	Inputs   map[Input]string
 	Hash     string
 	Unpinned []string // what can change without changing the hash
+
+	pins map[Input]string // the inputs that are a value of a pin, and its name
 }
 
 // Graph has the images and the tests of one version of the repository.
@@ -43,13 +46,21 @@ type Graph struct {
 	Nodes  map[string]*Node
 	Errors map[string]error // the nodes that can't be read, in a graph from NewPartial
 
-	tree   *gittree.Tree
-	config *Config
+	tree      *gittree.Tree
+	config    *Config
+	pins      map[string]*pin.Pin
+	pinErrors map[string]error
 }
 
-// New reads all the images and the tests. It fails if it can't read one of them.
+// New reads all the images, the tests and the pins. It fails if it can't read one of them.
 func New(tree *gittree.Tree, config *Config) (*Graph, error) {
+	if len(config.order) == 0 {
+		return nil, fmt.Errorf("the config has no images and no tests")
+	}
 	g := NewPartial(tree, config)
+	if err := Join(g.pinErrors); err != nil {
+		return nil, err
+	}
 	for _, name := range config.order {
 		if err := g.Errors[name]; err != nil {
 			return nil, err
@@ -61,6 +72,7 @@ func New(tree *gittree.Tree, config *Config) (*Graph, error) {
 // NewPartial is New for the older of two versions. Nothing can match a node that it can't read.
 func NewPartial(tree *gittree.Tree, config *Config) *Graph {
 	g := &Graph{Nodes: map[string]*Node{}, Errors: map[string]error{}, tree: tree, config: config}
+	g.pins, g.pinErrors = Pins(tree, config)
 	for _, name := range config.order {
 		_, _ = g.node(name, nil) // Errors has it
 	}
@@ -78,7 +90,7 @@ func (g *Graph) node(name string, parents []string) (*Node, error) {
 	if slices.Contains(parents, name) {
 		return nil, fmt.Errorf("%s needs itself: %s", name, strings.Join(append(parents, name), " > "))
 	}
-	n := &Node{Name: name, Inputs: map[Input]string{}}
+	n := &Node{Name: name, Inputs: map[Input]string{}, pins: map[Input]string{}}
 	needs, err := g.read(n)
 	for _, image := range needs {
 		if err != nil {
@@ -122,8 +134,12 @@ func (g *Graph) read(n *Node) (needs []string, err error) {
 	if err != nil {
 		return nil, err
 	}
+	args, err := g.args(image)
+	if err != nil {
+		return nil, err
+	}
 	reads, err := containerfile.Read(text, containerfile.Options{
-		Target: image.Target, Args: image.Args, ReleaseArgs: image.ReleaseArgs,
+		Target: image.Target, Args: args, ReleaseArgs: image.ReleaseArgs,
 		Contexts: slices.Collect(maps.Keys(image.Contexts)),
 	})
 	if err != nil {
@@ -133,6 +149,10 @@ func (g *Graph) read(n *Node) (needs []string, err error) {
 	n.Inputs[Input{kindInstructions, file}] = encode(reads.Instructions)
 	for arg, value := range reads.Args {
 		n.Inputs[Input{kindArg, arg}] = value
+		if ref, _, ok := pinRef(image.Args[arg]); ok {
+			n.pins[Input{kindArg, arg}] = ref
+			continue
+		}
 		if ref, ok := strings.CutPrefix(value, imagePrefix); ok && g.isImage(ref) && !slices.Contains(needs, ref) {
 			needs = append(needs, ref)
 		}
@@ -192,9 +212,14 @@ func fileInputs(files map[string]string) map[Input]string {
 	return inputs
 }
 
-// Uses says whether an image or a test reads a file.
+// Uses says whether an image or a test reads a file, or gets a value from it.
 func (g *Graph) Uses(file string) bool {
 	for _, n := range g.Nodes {
+		for _, name := range n.pins {
+			if file == g.config.PinFile(name) {
+				return true
+			}
+		}
 		for _, kind := range []string{kindFile, kindInstructions} {
 			if _, ok := n.Inputs[Input{kind, file}]; ok {
 				return true

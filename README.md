@@ -6,7 +6,7 @@ It gives each image a hash of everything that its build can see: the instruction
 
 An otary is an eared seal. It's also a notary who lost a letter.
 
-**Status:** experiment. Only `otary plan` exists. The config and the hashes can still change.
+**Status:** experiment. Only `otary plan` and part of `otary pin` exist. The config and the hashes can still change.
 
 ## Quick start
 
@@ -70,7 +70,7 @@ Both versions have to be in the clone. The files don't have to be on disk:
 |---|---|
 | `context` | The folder with the `Containerfile`. Required. |
 | `target` | The stage to build. The default is the last one. |
-| `args` | Build args. `"image.NAME"` is another image of this file. |
+| `args` | Build args. `"image.NAME"` is another image of this file, and `"pin.NAME.FIELD"` is a value of a [pin](#pins). |
 | `contexts` | The files of each `--build-context`, such as `{ keys = ["keys/public.pem"] }`. |
 | `release_args` | Args that get another value for each release, such as a version number. **They don't count in the hash.** |
 
@@ -101,6 +101,7 @@ When `otary` can't tell what a build reads, it assumes more, not less:
 It stops with an error when:
 
 - an arg has no value, or the config sets one that no `ARG` declares
+- an arg is in both `args` and `release_args`, because its value wouldn't count
 - a `COPY` needs a file that git doesn't have, such as the output of an earlier step
 - the Containerfile uses `ONBUILD`
 
@@ -114,7 +115,7 @@ A hash doesn't include the architecture. Keep the results of each one apart.
 
 ## Pins
 
-**Planned. None of this section exists yet.**
+**In progress.** `otary plan` reads the pins, and `otary pin list` works. The other commands and the package snapshots don't exist yet.
 
 A pin is a small JSON file that says exactly which version of a dependency you use. Every dependency gets one, and it's the only place with that version. `otary` writes the first version of the file, and [Renovate](https://docs.renovatebot.com) updates it. `otary plan` then says which images the update affects.
 

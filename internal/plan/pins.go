@@ -1,0 +1,132 @@
+package plan
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+
+	"fcuny.net/otary/internal/gittree"
+	"fcuny.net/otary/internal/pin"
+)
+
+const pinPrefix = "pin."
+
+// pinRef splits a value of the form pin.NAME.FIELD.
+func pinRef(value string) (name, field string, ok bool) {
+	value, ok = strings.CutPrefix(value, pinPrefix)
+	if ok {
+		name, field, _ = strings.Cut(value, ".")
+	}
+	return name, field, ok
+}
+
+// PinFile is the path of a pin in the repository.
+func (c *Config) PinFile(name string) string { return path.Join(c.Pin.Path, name+".json") }
+
+// PinUsers lists the images and the tests that use a pin, in the order of the config.
+func (c *Config) PinUsers(name string) []string {
+	file := c.PinFile(name)
+	reads := func(p string) bool {
+		p = path.Clean(p)
+		return p == "." || p == file || strings.HasPrefix(file, p+"/")
+	}
+	var users []string
+	for _, user := range c.order {
+		uses := false
+		if imageName, ok := strings.CutPrefix(user, imagePrefix); ok {
+			image := c.Images[imageName]
+			for _, value := range image.Args {
+				ref, _, ok := pinRef(value)
+				uses = uses || (ok && ref == name)
+			}
+			for _, files := range image.Contexts {
+				uses = uses || slices.ContainsFunc(files, reads)
+			}
+		} else {
+			uses = slices.ContainsFunc(c.Tests[strings.TrimPrefix(user, "test.")].Files, reads)
+		}
+		if uses {
+			users = append(users, user)
+		}
+	}
+	return users
+}
+
+// Pins reads the pins of one version of the repository. The errors are for the ones that it can't read.
+func Pins(tree *gittree.Tree, config *Config) (map[string]*pin.Pin, map[string]error) {
+	pins, errs := map[string]*pin.Pin{}, map[string]error{}
+	if config.Pin == nil {
+		return pins, errs
+	}
+	for file := range tree.Under(config.Pin.Path) {
+		name, isPin := strings.CutSuffix(path.Base(file), ".json")
+		if !isPin || path.Dir(file) != path.Clean(config.Pin.Path) {
+			continue
+		}
+		p, err := readPin(tree, name, file)
+		if err != nil {
+			errs[name] = fmt.Errorf("%s: %w", file, err)
+			continue
+		}
+		pins[name] = p
+	}
+	return pins, errs
+}
+
+func readPin(tree *gittree.Tree, name, file string) (*pin.Pin, error) {
+	if err := pin.CheckName(name); err != nil {
+		return nil, err
+	}
+	text, err := tree.Read(file)
+	if err != nil {
+		return nil, err
+	}
+	return pin.Parse(text)
+}
+
+// Join makes one error of the errors from Pins, or nil without any.
+func Join(errs map[string]error) error {
+	var list []error
+	for _, name := range slices.Sorted(maps.Keys(errs)) {
+		list = append(list, errs[name])
+	}
+	return errors.Join(list...)
+}
+
+// args replaces the pins in the args of an image by their values.
+func (g *Graph) args(image Image) (map[string]string, error) {
+	args := make(map[string]string, len(image.Args))
+	for _, arg := range slices.Sorted(maps.Keys(image.Args)) {
+		value := image.Args[arg]
+		if name, field, ok := pinRef(value); ok {
+			p := g.pins[name]
+			if err := g.pinErrors[name]; err != nil {
+				return nil, err
+			} else if p == nil {
+				return nil, fmt.Errorf("%s uses %s%s, but git has no %s", arg, pinPrefix, name, g.config.PinFile(name))
+			}
+			var err error
+			if value, err = p.Field(field); err != nil {
+				return nil, fmt.Errorf("%s uses %s%s: %w", arg, pinPrefix, name, err)
+			}
+		}
+		args[arg] = value
+	}
+	return args, nil
+}
+
+// CheckPins fails when an update of a pin needs a person.
+func CheckPins(old, now *Graph) error {
+	errs := map[string]error{}
+	for name, p := range now.pins {
+		if was := old.pins[name]; was != nil {
+			if err := pin.CheckUpdate(was, p); err != nil {
+				errs[name] = fmt.Errorf("%s: %w", now.config.PinFile(name), err)
+			}
+		}
+	}
+	return Join(errs)
+}
