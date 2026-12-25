@@ -20,6 +20,8 @@ import (
 const fakePodman = `#!/bin/sh
 case "$1 $2" in
 "image exists") [ ! -e "$FAKE/broken" ] || exit 125; grep -qxF -e "$3" "$FAKE/images"; exit;;
+"image inspect") for a; do last=$a; done; cat "$FAKE/history-$(basename "$last")"; exit;;
+"pull "*) echo "$@" >> "$FAKE/log"; for a; do last=$a; done; echo "$last" >> "$FAKE/images"; exit;;
 esac
 echo "$@" | sed -E "s#/[^ ]*/otary[^/ ]*/#TMP/#g; s#:[0-9a-f]{12}#:HASH#g" >> "$FAKE/log"
 tag= last=
@@ -87,6 +89,16 @@ contexts = { keys = ["keys/pub.pem"], unused = ["keys"] }
 [image.signed]
 context = "signed"
 args = { BASE = "image.app" }
+[image.empty]
+context = "empty"
+release_args = ["RELEASE", "OTHER"]
+[image.on-empty]
+context = "app"
+args = { BASE = "image.empty" }
+contexts = { keys = ["keys/pub.pem"] }
+release_args = ["RELEASE"]
+[image.outside]
+context = "outside"
 `)
 	r.write("pins/tool.json", toolPin("v1.0.0", commitA))
 	r.write("base/Containerfile", `ARG TOOL=tool
@@ -102,8 +114,10 @@ LABEL v=$RELEASE
 `)
 	r.write("base/README.md", "not copied")
 	r.write("base/rootfs/etc/a", "a")
-	r.write("app/Containerfile", "ARG BASE\nFROM ${BASE}\nCOPY . /\nCOPY --from=keys pub.pem /\nARG RELEASE\n")
+	r.write("app/Containerfile", "ARG BASE\nFROM ${BASE}\nCOPY . /\nCOPY --from=keys pub.pem /\nARG RELEASE=\n")
 	r.write("app/file", "x")
+	r.write("empty/Containerfile", "FROM scratch\nARG RELEASE\nARG OTHER\n")
+	r.write("outside/Containerfile", "FROM --platform=linux/amd64 example.com/plain AS a\nFROM example.com/parent\nCOPY --from=a / /\n")
 	r.write("keys/pub.pem", "x")
 	r.write("signed/Containerfile", "ARG BASE\nFROM ${BASE}\nRUN --mount=type=secret,id=key sign\n")
 	r.write(".gitignore", "*.key\n")
@@ -173,6 +187,53 @@ image.app   built  HASH  localhost/otary/app:HASH
 	}
 }
 
+// The images that a FROM names can have ONBUILD instructions, which copy files that the hash misses.
+func TestBuildOnBase(t *testing.T) {
+	r, f := buildRepo(t), newFake(t)
+	history := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(f.dir, "history-"+name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	history("plain", "/bin/sh -c #(nop) ADD file:x in / \nRUN echo ONBUILD COPY . /\n")
+	for _, line := range []string{"/bin/sh -c #(nop)  ONBUILD COPY . /app", "ONBUILD COPY . /app"} { // Docker's old builder and BuildKit
+		history("parent", "RUN x\n"+line+"\n")
+		if out, err := r.otary("build", "outside"); err == nil || !strings.Contains(err.Error(), `image.outside: example.com/parent has "ONBUILD COPY . /app" in its history`) {
+			t.Errorf("%s: got %v\n%s", line, err, out)
+		}
+	}
+	if got, want := f.log(), "pull example.com/parent\n"; got != want { // once, and nothing is built
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	history("parent", "RUN x\n")
+	out, err := r.otary("build", "outside")
+	if log := f.log(); err != nil || !strings.HasPrefix(log, "pull --platform linux/amd64 example.com/plain\nbuild ") {
+		t.Errorf("without ONBUILD: got %v\n%s\n%s", err, out, log)
+	}
+	history("parent", "ONBUILD COPY . /app\n") // the image is there, so nothing looks at it
+	if out, err := r.otary("build", "outside"); err != nil || !strings.Contains(out, "  skip   ") {
+		t.Errorf("again: got %v\n%s", err, out)
+	}
+}
+
+func TestReleaseTag(t *testing.T) {
+	for tag, want := range map[string]string{
+		"example.com/app:v7": "example.com/app:v7", "localhost:5000/a/b:7": "localhost:5000/a/b:7", "a/b": "a/b",
+		"app:7": "localhost/app:7", "dir:7": "localhost/dir:7", // otherwise Podman writes a folder
+		"containers-storage:localhost/otary/app:x": "", "dir:/tmp/x": "", "docker://example.com/app:7": "", "App": "", "a b": "",
+	} {
+		r, err := newRelease([]string{"app"}, tag, nil)
+		if got := ""; err == nil {
+			if got = r.tag; got != want {
+				t.Errorf("%s: got %q, want %q", tag, got, want)
+			}
+		} else if want != "" {
+			t.Errorf("%s: %v", tag, err)
+		}
+	}
+}
+
 func TestBuildErrors(t *testing.T) {
 	r, f := buildRepo(t), newFake(t)
 	fails := func(want string, args ...string) {
@@ -184,6 +245,9 @@ func TestBuildErrors(t *testing.T) {
 	fails("requires at least 1 arg")
 	fails("there is no image nope", "nope")
 	fails("image.signed needs secret key", "signed")
+	fails("image.empty: ARG RELEASE has no value", "empty")
+	fails("image.empty: ARG OTHER has no value", "empty", "--release-arg", "RELEASE=1", "--tag", "x")
+	fails("image.empty: ARG RELEASE has no value", "on-empty", "--release-arg", "RELEASE=1", "--tag", "x") // the value is for one image
 	fails("[release-arg tag]", "app", "--release-arg", "RELEASE=1")
 	fails("[release-arg tag]", "app", "--tag", "x")
 	fails("--tag is empty", "app", "--release-arg", "RELEASE=1", "--tag", "")
@@ -249,6 +313,20 @@ contexts = { keys = ["keys/pub.pem"] }
 			t.Fatal(err)
 		}
 	}
+
+	// Podman only runs ONBUILD from an image in Docker's format.
+	parent := "localhost/" + id + "-parent"
+	r.write("parent/Containerfile", "FROM scratch\nONBUILD COPY . /app/\n")
+	podman("build", "-q", "--format", "docker", "--tag", parent, filepath.Join(r.dir, "parent"))
+	defer func() { podman("rmi", parent) }()
+	r.write("on-parent/Containerfile", "FROM "+parent+"\nLABEL x=y\n")
+	r.write("on-parent/file", "x")
+	config := r.read("otary.toml")
+	r.write("otary.toml", "[image."+id+"-on-parent]\ncontext = \"on-parent\"\n")
+	if out, err := r.otary("build", id+"-on-parent"); err == nil || !strings.Contains(err.Error(), `has "ONBUILD COPY . /app/" in its history`) {
+		t.Errorf("ONBUILD: got %v\n%s", err, out)
+	}
+	r.write("otary.toml", config)
 
 	out, err := r.otary("build", app)
 	var built []string

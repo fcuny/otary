@@ -51,6 +51,8 @@ type Recipe struct {
 	Args     map[string]string
 	Images   map[string]string // the args that are another image, and its name
 	Secrets  []string          // what otary can't give to a build
+	NoValue  []string          // the release args that need a value
+	Bases    []containerfile.Base
 }
 
 // Graph has the images and the tests of one version of the repository.
@@ -159,7 +161,7 @@ func (g *Graph) read(n *Node) (needs []string, err error) {
 	}
 	n.Unpinned = reads.Unpinned
 	recipe := &Recipe{
-		Target: image.Target, Secrets: reads.Secrets, Args: map[string]string{}, Images: map[string]string{},
+		Target: image.Target, Secrets: reads.Secrets, NoValue: reads.NoValue, Bases: reads.Bases, Args: map[string]string{}, Images: map[string]string{},
 		Files: map[string]string{"Containerfile": file}, Contexts: map[string]map[string]string{},
 	}
 	n.Recipe = recipe

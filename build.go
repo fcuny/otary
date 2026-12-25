@@ -9,13 +9,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 
+	"github.com/distribution/reference"
 	"github.com/spf13/cobra"
 
+	"fcuny.net/otary/internal/containerfile"
 	"fcuny.net/otary/internal/gittree"
 	"fcuny.net/otary/internal/plan"
 )
@@ -65,6 +68,13 @@ func newRelease(names []string, tag string, args []string) (*release, error) {
 	}
 	if tag == "" {
 		return nil, fmt.Errorf("--tag is empty")
+	}
+	// Podman also takes a transport, such as containers-storage:NAME. That isn't a valid name.
+	if _, err := reference.Parse(tag); err != nil {
+		return nil, fmt.Errorf("--tag %s: %w", tag, err)
+	}
+	if !strings.Contains(tag, "/") { // dir:x could still be a transport
+		tag = "localhost/" + tag
 	}
 	// A later build would take it for the usual image. Podman adds localhost to a name without a registry.
 	if strings.HasPrefix("localhost/"+strings.TrimPrefix(tag, "localhost/"), imageRepo) {
@@ -168,6 +178,20 @@ func (b *builder) add(ctx context.Context, name string, release bool) error {
 		if len(recipe.Secrets) > 0 {
 			return fmt.Errorf("%s needs %s, and otary can't give it to a build", s.node.Name, strings.Join(recipe.Secrets, ", "))
 		}
+		for _, arg := range recipe.NoValue {
+			given := false
+			if release {
+				_, given = b.release.args[arg]
+			}
+			if !given {
+				return fmt.Errorf("%s: ARG %s has no value: give it a default, which can be empty (ARG %s=), or use --release-arg", s.node.Name, arg, arg)
+			}
+		}
+		for _, base := range recipe.Bases {
+			if err := b.checkBase(ctx, base); err != nil {
+				return fmt.Errorf("%s: %w", s.node.Name, err)
+			}
+		}
 		for _, arg := range slices.Sorted(maps.Keys(recipe.Images)) {
 			if err := b.add(ctx, recipe.Images[arg], false); err != nil {
 				return err
@@ -175,6 +199,32 @@ func (b *builder) add(ctx context.Context, name string, release bool) error {
 		}
 	}
 	b.steps = append(b.steps, s)
+	return nil
+}
+
+var onbuild = regexp.MustCompile(`(?m)^(/bin/sh -c #\(nop\) +)?(ONBUILD .*)`)
+
+// checkBase fails for an image with ONBUILD. Those instructions run in the build that starts from it, and
+// they can copy files that the hash doesn't cover. Podman only shows them in the history.
+func (b *builder) checkBase(ctx context.Context, base containerfile.Base) error {
+	if found, err := b.exists(ctx, base.Ref); err != nil {
+		return err
+	} else if !found {
+		args := []string{"pull"}
+		if base.Platform != "" {
+			args = append(args, "--platform", base.Platform)
+		}
+		if err := b.podman(ctx, b.log, append(args, base.Ref)...); err != nil {
+			return fmt.Errorf("podman pull: %w", err)
+		}
+	}
+	var history strings.Builder
+	if err := b.podman(ctx, &history, "image", "inspect", "--format", "{{range .History}}{{println .CreatedBy}}{{end}}", base.Ref); err != nil {
+		return fmt.Errorf("podman image inspect: %w", err)
+	}
+	if found := onbuild.FindStringSubmatch(history.String()); found != nil {
+		return fmt.Errorf("%s has %q in its history, and otary can't tell which files it needs", base.Ref, strings.TrimSpace(found[2]))
+	}
 	return nil
 }
 
@@ -218,14 +268,14 @@ func (b *builder) build(ctx context.Context, s step) error {
 	if err := b.tree.Export(dir, r.Files); err != nil {
 		return err
 	}
-	if err := b.podman(ctx, append(args, dir)...); err != nil {
+	if err := b.podman(ctx, b.log, append(args, dir)...); err != nil {
 		return fmt.Errorf("podman build: %w", err)
 	}
 	return nil
 }
 
 func (b *builder) exists(ctx context.Context, ref string) (bool, error) {
-	err := b.podman(ctx, "image", "exists", ref)
+	err := b.podman(ctx, b.log, "image", "exists", ref)
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
 		return false, nil // any other code is a problem with podman
 	} else if err != nil {
@@ -234,9 +284,9 @@ func (b *builder) exists(ctx context.Context, ref string) (bool, error) {
 	return true, nil
 }
 
-func (b *builder) podman(ctx context.Context, args ...string) error {
+func (b *builder) podman(ctx context.Context, out io.Writer, args ...string) error {
 	cmd := exec.CommandContext(ctx, "podman", args...)
-	cmd.Stdout, cmd.Stderr = b.log, b.log
+	cmd.Stdout, cmd.Stderr = out, b.log
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) } // so that it can clean up
 	return cmd.Run()
 }

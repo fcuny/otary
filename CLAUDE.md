@@ -23,7 +23,7 @@ The test bed is [fcuny/os-images](https://github.com/fcuny/os-images): bootc ima
 | Read the inputs from the Containerfile | A list kept by hand goes stale, and a missing line is a wrong skip |
 | BuildKit's parser | It handles stages, mounts and heredocs, and ours would have its own bugs. Podman has another parser, so a difference between them is possible |
 | The config lists the inputs of the tests | Nothing else can tell what a script reads |
-| An error for an arg that nobody declares | It's a typo, and the build would only warn |
+| An error for an arg that the build doesn't use | It's a typo, or a missing `ARG` after the `FROM`. The build would go on with an empty value |
 | Files that git doesn't have are an error | The hash would miss them |
 | Each version is read with its own config | The older config is what described the older images |
 | Every dependency has a pin | It's a principle, not a convenience. Renovate could update some versions in a Containerfile, but scripts and several images need the same ones |
@@ -39,12 +39,15 @@ The test bed is [fcuny/os-images](https://github.com/fcuny/os-images): bootc ima
 | `build` uses `--no-cache` | Buildah can reuse a layer with the old value of an arg, when no later `RUN` of the stage uses it. The old image would get the new hash. The bug is [containers/buildah#5501](https://github.com/containers/buildah/issues/5501) |
 | Images stay in Podman's storage, with the hash as their tag | With a registry, an image that nobody changes would never get its security updates. The snapshot pins fix that, so they come first |
 | Only the default of a release arg counts in the hash | `build` uses the default. A release image has another value, so it never gets a hash as its tag |
+| `build` refuses a file that git converts | Its blob isn't what a checkout has. A filter needs the setup of the machine, so its output isn't in the hash |
+| `build` looks for `ONBUILD` in the history of the base images | They copy files that the hash can't cover. `podman image inspect` doesn't show the field, and `plan` doesn't use Podman |
 | An image that needs a secret is an error | The hash can't cover the value of a secret. A skip could give an image signed with the old key |
 
 ## Details to get right
 
 - **Mounts.** BuildKit's parser says that every `RUN --mount` is a bind mount, until `Expand`.
-- **Args.** Podman takes `--build-arg`, then the stage's own default, then the global one. Two stages can have different defaults for the same arg.
+- **Args.** Podman takes `--build-arg`, then the stage's own default, then the global one. Two stages can have different defaults for the same arg, and so can two `ARG` lines of one stage. Podman ignores the default of its own args, such as `TARGETARCH`.
+- **`COPY --from=$ARG`,** where the arg names a stage, crashes Podman 6.1.4. `otary` accepts it. Don't put it in `TestRealPodman`.
 - **The copy of git's index keeps its time.** With a newer one, git misses an edit made right after a `git add`.
 - **Sparse checkouts.** `git add` needs `--sparse`. Without it, git skips the changes outside the sparse folders.
 - **Annotated tags.** `git ls-remote --tags` prints two lines for them. The commit is on the one that ends in `^{}`. For bootc v1.17.7, that's `27de8cf007d639078b806018288026ddb8175476`. `f6d7e22a4acae22e4b77a28197f74f5e461c54bc` is the tag object.

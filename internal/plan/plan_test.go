@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"fcuny.net/otary/internal/containerfile"
 	"fcuny.net/otary/internal/gittree"
 )
 
@@ -338,6 +339,7 @@ func TestRecipe(t *testing.T) {
 	want = &Recipe{
 		Target: "tool", Files: map[string]string{"Containerfile": "base/Containerfile"},
 		Args: map[string]string{}, Images: map[string]string{}, Contexts: map[string]map[string]string{},
+		Bases: []containerfile.Base{{Ref: "docker.io/library/debian:forky"}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("tool:\ngot  %+v\nwant %+v", got, want)

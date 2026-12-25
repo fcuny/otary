@@ -112,13 +112,17 @@ image.web   built  5e0c1d9a7b42  ghcr.io/example/web:v7
 ```
 
 - The two flags go together, and with one image.
+- `--tag` takes the name of an image, not a transport such as `dir:`. Podman adds `localhost/` to a name without a registry.
+- An arg that you don't give keeps its default. **Without a default, it's an error,** and in a usual build too. If the arg can be empty, say so in the Containerfile, with `ARG NAME=`.
 - `otary` always builds a release image, because its hash doesn't cover the value. **It runs every step again,** so `apt-get install` can give it newer packages than the image that you tested has.
 - The images below it are the usual ones, with the defaults of their own release args.
 
 ### When `build` stops
 
 - **An image needs a secret,** with `RUN --mount=type=secret` or `type=ssh`. The hash can't cover the value of a secret. After you change a key, a skip could give you an image signed with the old one.
-- A file is in a submodule or in Git LFS, because `otary` only has a reference to it.
+- **An image starts from one with `ONBUILD`,** because `otary` can't tell which files it copies. `plan` can't see this. `build` finds it in the history of the image that a `FROM` names, and pulls that image first if Podman doesn't have it. The history keeps these lines, so an image that was built on one with `ONBUILD` is an error too.
+- A file is in a submodule, because `otary` only has a reference to it.
+- git converts a file, with `filter` (Git LFS, git-crypt), `ident`, `working-tree-encoding` or `eol=crlf` in `.gitattributes`. What git stores isn't what you see on disk.
 - Podman fails. The images that are already built stay.
 
 ### What it doesn't do
@@ -164,9 +168,10 @@ When `otary` can't tell what a build reads, it assumes more, not less:
 
 It stops with an error when:
 
-- an arg has no value, or the config sets one that no `ARG` declares
+- an arg has no value, except a release arg
+- the config sets an arg that the build doesn't use. An `ARG` before the first `FROM` only counts in the `FROM` lines, until a stage declares it too
 - an arg is in both `args` and `release_args`
-- a `FROM` or a `COPY --from` depends on an arg that Podman sets, such as `TARGETARCH`
+- a `FROM` or a `COPY --from` depends on a release arg, or on an arg that Podman sets, such as `TARGETARCH`. Podman ignores the default of the second kind
 - a named context has two files with the same name
 - a `COPY` needs a file that git doesn't have, such as the output of an earlier step
 - the Containerfile uses `ONBUILD`

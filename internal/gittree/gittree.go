@@ -24,7 +24,8 @@ var ErrNotFound = errors.New("no such file")
 type Tree struct {
 	files map[string]string // path: mode, type and object name
 	read  func(objects []string, use func(i int, content []byte) error) error
-	tmp   string // the objects that only this tree has
+	attrs func(files []string) (string, error) // what git check-attr says about them
+	tmp   string                               // the objects that only this tree has
 }
 
 // Close removes what Worktree wrote outside of the checkout.
@@ -121,7 +122,14 @@ func load(repo string, env []string, id string) (*Tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Tree{files: map[string]string{}, read: func(objects []string, use func(int, []byte) error) error { return readObjects(repo, env, objects, use) }}
+	t := &Tree{
+		files: map[string]string{},
+		read:  func(objects []string, use func(int, []byte) error) error { return readObjects(repo, env, objects, use) },
+		attrs: func(files []string) (string, error) {
+			out, err := gitInput(repo, env, strings.Join(files, "\x00"), slices.Concat([]string{"check-attr", "-z", "--stdin"}, converts)...)
+			return string(out), err
+		},
+	}
 	for entry := range strings.SplitSeq(string(out), "\x00") {
 		if meta, name, ok := strings.Cut(entry, "\t"); ok {
 			t.files[name] = meta
@@ -178,6 +186,9 @@ func (t *Tree) Export(dir string, files map[string]string) error {
 		return err
 	}
 	defer root.Close()
+	if err := t.checkConverted(slices.Sorted(maps.Values(files))); err != nil {
+		return err
+	}
 	places := slices.Sorted(maps.Keys(files))
 	objects := make([]string, len(places))
 	for i, to := range places {
@@ -207,10 +218,28 @@ func (t *Tree) Export(dir string, files map[string]string) error {
 	})
 }
 
-func export(root *os.Root, to, gitMode string, content []byte) error {
-	if bytes.HasPrefix(content, []byte("version https://git-lfs.github.com/spec/")) {
-		return errors.New("it's in Git LFS, and git only has a reference to it")
+// converts has the attributes that make a file on disk different from what git stores.
+var converts = []string{"filter", "ident", "working-tree-encoding", "eol"}
+
+// checkConverted fails for a file that git converts. The tree only has what git stores.
+func (t *Tree) checkConverted(files []string) error {
+	files = slices.DeleteFunc(files, func(f string) bool { return strings.HasPrefix(t.files[f], "120000 ") }) // git never converts a link
+	out, err := t.attrs(files)
+	if err != nil {
+		return err
 	}
+	fields := strings.Split(out, "\x00") // a file, an attribute and its value, for each one
+	for ; len(fields) > 3; fields = fields[3:] {
+		switch name, attr, value := fields[0], fields[1], fields[2]; {
+		case value == "unspecified" || value == "unset" || (attr == "eol" && value != "crlf"):
+		default:
+			return fmt.Errorf("%s: git converts it (%s=%s in .gitattributes), so what git stores isn't what you see on disk", name, attr, value)
+		}
+	}
+	return nil
+}
+
+func export(root *os.Root, to, gitMode string, content []byte) error {
 	if err := root.MkdirAll(path.Dir(to), 0o755); err != nil {
 		return err
 	}
@@ -310,7 +339,12 @@ func readObjects(dir string, env, objects []string, use func(i int, content []by
 }
 
 func git(dir string, env []string, args ...string) ([]byte, error) {
+	return gitInput(dir, env, "", args...)
+}
+
+func gitInput(dir string, env []string, input string, args ...string) ([]byte, error) {
 	cmd := exec.Command("git", args...)
+	cmd.Stdin = strings.NewReader(input)
 	cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

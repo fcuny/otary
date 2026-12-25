@@ -180,7 +180,11 @@ func TestExport(t *testing.T) {
 	defer syscall.Umask(syscall.Umask(0o077)) // the modes in an image can't depend on it
 	c := newCheckout(t)
 	c.write("dir/run", "#!/bin/sh\n")
-	c.write("dir/lfs", "version https://git-lfs.github.com/spec/v1\noid sha256:x\n")
+	c.write(".gitattributes", "* text=auto\n*.lfs filter=lfs\n*.crlf eol=crlf\n*.lf eol=lf\n*.id ident\n*.utf16 working-tree-encoding=UTF-16\n*.not -filter -ident\ndir/link filter=lfs\n")
+	for _, name := range []string{"x.lfs", "x.crlf", "x.lf", "x.id", "x.not"} {
+		c.write(name, "x")
+	}
+	c.write("x.utf16", "\xfe\xff\x00x")
 	if err := errors.Join(os.Chmod(filepath.Join(c.dir, "dir/run"), 0o700), os.Symlink("../outside", filepath.Join(c.dir, "dir/link"))); err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +192,7 @@ func TestExport(t *testing.T) {
 	defer tree.Close()
 
 	to := filepath.Join(t.TempDir(), "out")
-	if err := tree.Export(to, map[string]string{"sub/deep/run": "dir/run", "sub/link": "dir/link", "a": "a"}); err != nil {
+	if err := tree.Export(to, map[string]string{"sub/deep/run": "dir/run", "sub/link": "dir/link", "a": "a", "lf": "x.lf", "not": "x.not"}); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]os.FileMode{
@@ -214,7 +218,10 @@ func TestExport(t *testing.T) {
 		want  string
 	}{
 		"a submodule": {map[string]string{"m": "module"}, "module: it's a submodule"},
-		"git LFS":     {map[string]string{"l": "dir/lfs"}, "dir/lfs: it's in Git LFS"},
+		"git LFS":     {map[string]string{"l": "x.lfs"}, "x.lfs: git converts it (filter=lfs"},
+		"line ends":   {map[string]string{"a": "a", "l": "x.crlf"}, "x.crlf: git converts it (eol=crlf"},
+		"an ident":    {map[string]string{"l": "x.id"}, "x.id: git converts it (ident=set"},
+		"an encoding": {map[string]string{"l": "x.utf16"}, "x.utf16: git converts it (working-tree-encoding=UTF-16"},
 		"not in git":  {map[string]string{"n": "nope"}, "nope: no such file"},
 		"lost":        {map[string]string{"n": "lost"}, "git can't read " + strings.Repeat("b", 40)},
 		"outside":     {map[string]string{"../x": "a"}, "a: "},

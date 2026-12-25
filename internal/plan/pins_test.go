@@ -137,7 +137,7 @@ func TestTagWithoutWhatItStandsFor(t *testing.T) {
 		"a git tag":            {config("pin.tool.commit", "x"), "image.base: TOOL uses pin.tool.tag, but nothing in the build uses pin.tool.commit"},
 		"an image tag":         {config("pin.debian.ref", "pin.debian.tag"), "DEBIAN uses pin.debian.tag, but nothing in the build uses pin.debian.ref or pin.debian.digest"},
 		"a release version":    {config("pin.web.sha256.arm64", "x"), "VERSION uses pin.web.version, but nothing in the build uses pin.web.sha256.ARCH"},
-		"a commit in vain":     {inVain, "image.base: TOOL uses pin.tool.tag"},
+		"a commit in vain":     {inVain, "the config sets TOOL_COMMIT, but the build doesn't use it"},
 		"another pin's commit": {config("pin.tool.commit", "pin.unused.commit"), "image.base: TOOL uses pin.tool.tag"},
 		"a commit alone":       {config("pin.tool.tag", "v1.0.0"), ""},
 	} {
