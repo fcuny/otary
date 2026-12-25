@@ -150,7 +150,7 @@ func TestPinUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{"tool": "image.base image.keys test.all", "web": "image.web test.all", "registry": "test.web test.all", "too": "test.all"} {
-		if got := strings.Join(config.PinUsers(name), " "); got != want {
+		if got := strings.Join(NewPartial(gittree.FromMap(pinned), config).PinUsers(name), " "); got != want {
 			t.Errorf("%s: got %q, want %q", name, got, want)
 		}
 	}

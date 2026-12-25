@@ -5,9 +5,8 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
-	"errors"
+	jsonv2 "encoding/json/v2"
 	"fmt"
-	"io"
 	"maps"
 	"regexp"
 	"slices"
@@ -64,15 +63,13 @@ func CheckName(name string) error {
 }
 
 // Parse reads a pin. It fails for a field that is unknown, missing or of another type of pin.
+//
+// The first version of the JSON package takes a field in capitals, or twice. Renovate and jq would
+// then read another value than otary.
 func Parse(text []byte) (*Pin, error) {
-	d := json.NewDecoder(bytes.NewReader(text))
-	d.DisallowUnknownFields()
 	p := &Pin{}
-	if err := d.Decode(p); err != nil {
+	if err := jsonv2.Unmarshal(text, p, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return nil, err
-	}
-	if _, err := d.Token(); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("there is something after the pin")
 	}
 	return p, p.Check()
 }

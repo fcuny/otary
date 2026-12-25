@@ -122,22 +122,25 @@ func initPins(w, messages io.Writer, repo string) error {
 	}
 	file := filepath.Join(root, configName)
 	text, err := os.ReadFile(file)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) {
+		err = checkSparse(repo, configName)
+	}
+	if err != nil {
 		return err
 	}
 	section := pinSection
 	if len(text) > 0 {
-		config, err := plan.ParseConfig(text)
-		if err != nil {
-			return fmt.Errorf("%s: %w", configName, err)
-		}
-		if config.Pin != nil {
+		if config, err := plan.ParseConfig(text); err == nil && config.Pin != nil {
 			return fmt.Errorf("%s already has a [pin] section", configName)
 		}
 		section = "\n" + section
 		if !strings.HasSuffix(string(text), "\n") {
 			section = "\n" + section
 		}
+	}
+	// With the section, since an arg can already use a pin.
+	if _, err := plan.ParseConfig([]byte(string(text) + section)); err != nil {
+		return fmt.Errorf("%s: %w", configName, err)
 	}
 	f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -152,12 +155,25 @@ func initPins(w, messages io.Writer, repo string) error {
 	return err
 }
 
-func addPin(ctx context.Context, w io.Writer, repo, name string, find func(context.Context) (*pin.Pin, error)) error {
-	path, _, err := pinPath(repo, name)
+// checkSparse fails for a file that is in git, but that a sparse checkout doesn't have on disk.
+func checkSparse(repo, name string) error {
+	tree, err := gittree.Worktree(repo)
 	if err != nil {
 		return err
 	}
-	if _, err := os.Lstat(path); err == nil {
+	defer tree.Close()
+	if len(tree.Under(name)) > 0 {
+		return fmt.Errorf("%s is in git, but not on disk: add it to the sparse checkout", name)
+	}
+	return nil
+}
+
+func addPin(ctx context.Context, w io.Writer, repo, name string, find func(context.Context) (*pin.Pin, error)) error {
+	path, graph, err := pinPath(repo, name)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); err == nil || graph.HasPin(name) {
 		return fmt.Errorf("the pin %s already exists", name)
 	}
 	p, err := find(ctx)
@@ -182,23 +198,25 @@ func addPin(ctx context.Context, w io.Writer, repo, name string, find func(conte
 }
 
 func removePin(repo, name string) error {
-	path, users, err := pinPath(repo, name)
+	path, graph, err := pinPath(repo, name)
 	if err != nil {
 		return err
 	}
-	if len(users) > 0 {
+	if users := graph.PinUsers(name); len(users) > 0 {
 		return fmt.Errorf("the pin %s is used by %s", name, strings.Join(users, ", "))
 	}
-	if err := os.Remove(path); errors.Is(err, fs.ErrNotExist) {
+	err = os.Remove(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		if graph.HasPin(name) {
+			return fmt.Errorf("the pin %s is in git, but not on disk: add it to the sparse checkout", name)
+		}
 		return fmt.Errorf("there is no pin %s", name)
-	} else if err != nil {
-		return err
 	}
-	return nil
+	return err
 }
 
-// pinPath returns where a pin is on disk, and what uses it.
-func pinPath(repo, name string) (path string, users []string, err error) {
+// pinPath returns where a pin is on disk, and the graph that knows what uses it.
+func pinPath(repo, name string) (path string, graph *plan.Graph, err error) {
 	if err := pin.CheckName(name); err != nil {
 		return "", nil, err
 	}
@@ -210,7 +228,8 @@ func pinPath(repo, name string) (path string, users []string, err error) {
 	if err != nil {
 		return "", nil, err
 	}
-	return filepath.Join(root, config.PinFile(name)), config.PinUsers(name), tree.Close()
+	defer tree.Close()
+	return filepath.Join(root, config.PinFile(name)), plan.NewPartial(tree, config), nil
 }
 
 // pinConfig reads the config of the working tree. It fails if the config doesn't say where the pins are.
@@ -238,9 +257,10 @@ func listPins(w io.Writer, repo string) error {
 	}
 	defer tree.Close()
 	pins, errs := plan.Pins(tree, config)
+	graph := plan.NewPartial(tree, config)
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, name := range slices.Sorted(maps.Keys(pins)) {
-		users := strings.Join(config.PinUsers(name), ", ")
+		users := strings.Join(graph.PinUsers(name), ", ")
 		if users == "" {
 			users = "not used"
 		}

@@ -159,3 +159,57 @@ func TestReadmeHasTheRenovateConfig(t *testing.T) {
 		t.Error("README.md and for-renovate.json aren't the same")
 	}
 }
+
+// The natural order: use a pin, read the error, then run init.
+func TestPinInitWhenArgsAlreadyUseAPin(t *testing.T) {
+	const config = "[image.base]\ncontext = \"base\"\nargs = { TOOL = \"pin.tool.tag\" }\n"
+	r := newRepo(t)
+	r.write("otary.toml", config)
+	if _, err := r.otary("pin", "init"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := r.read("otary.toml"), config+"\n"+pinSection; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// In a sparse checkout, a file can be in git and not on disk.
+func TestPinInSparseCheckout(t *testing.T) {
+	r := newRepo(t)
+	r.write("otary.toml", pinSection)
+	r.write("pins/tool.json", toolPin("v1.0.0", commitA))
+	r.write("other/file", "x")
+	r.commit("pins")
+	r.git("tag", "v2.0.0")
+	fails := func(want string, args ...string) {
+		t.Helper()
+		if _, err := r.otary(args...); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v, want %q", args, err, want)
+		}
+	}
+	r.git("sparse-checkout", "set", "other")
+	fails("already exists", "pin", "add", "tool", "--git", r.dir, "--tag", "v2.0.0")
+	fails("sparse checkout", "pin", "remove", "tool")
+	r.git("sparse-checkout", "set", "--no-cone", "/other/")
+	fails("sparse checkout", "pin", "init")
+	if got := r.git("status", "--porcelain"); got != "" {
+		t.Errorf("the checkout changed: %s", got)
+	}
+}
+
+func TestPinRemoveSeesWhatAnImageCopies(t *testing.T) {
+	r := newRepo(t)
+	r.write("otary.toml", pinSection+"[image.base]\ncontext = \".\"\n")
+	r.write("Containerfile", "FROM scratch\nCOPY pins/tool.json /\n")
+	r.write("pins/tool.json", toolPin("v1.0.0", commitA))
+	r.write("pins/spare.json", toolPin("v1.0.0", commitA))
+	if got, err := r.otary("pin", "list"); err != nil || got != "spare  v1.0.0  aaaaaaaaaaaa  not used\ntool   v1.0.0  aaaaaaaaaaaa  image.base\n" {
+		t.Errorf("got %v\n%s", err, got)
+	}
+	if _, err := r.otary("pin", "remove", "tool"); err == nil || !strings.Contains(err.Error(), "used by image.base") {
+		t.Errorf("got %v", err)
+	}
+	if _, err := r.otary("pin", "remove", "spare"); err != nil {
+		t.Error(err)
+	}
+}

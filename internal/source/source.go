@@ -27,8 +27,14 @@ var github = "https://api.github.com"
 
 // Git pins a tag of a git repository. It uses git, with its credentials.
 func Git(ctx context.Context, repo, tag string) (*pin.Pin, error) {
-	if u, err := url.Parse(repo); err == nil && u.User != nil && u.Scheme != "ssh" {
-		return nil, fmt.Errorf("the URL has credentials, and they would end up in the pin: use a git credential helper")
+	u, err := url.Parse(repo)
+	if err != nil && strings.Contains(repo, "://") {
+		return nil, fmt.Errorf("the URL isn't valid") // err has the URL, and that can have a password
+	}
+	if err == nil && u.User != nil {
+		if _, password := u.User.Password(); password || u.Scheme != "ssh" {
+			return nil, fmt.Errorf("the URL has credentials, and they would end up in the pin: use a git credential helper")
+		}
 	}
 	cmd := exec.CommandContext(ctx, "git", "ls-remote", "--tags", "--", repo, "refs/tags/"+tag, "refs/tags/"+tag+"^{}")
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0") // fail instead of waiting for a password

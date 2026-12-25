@@ -26,8 +26,10 @@ func pinRef(value string) (name, field string, ok bool) {
 // PinFile is the path of a pin in the repository.
 func (c *Config) PinFile(name string) string { return path.Join(c.Pin.Path, name+".json") }
 
-// PinUsers lists the images and the tests that use a pin, in the order of the config.
-func (c *Config) PinUsers(name string) []string {
+// PinUsers lists the images and the tests that use a pin, in the order of the config. The config
+// already says most of it, also for an image that can't be read.
+func (g *Graph) PinUsers(name string) []string {
+	c := g.config
 	file := c.PinFile(name)
 	reads := func(p string) bool {
 		p = path.Clean(p)
@@ -36,6 +38,9 @@ func (c *Config) PinUsers(name string) []string {
 	var users []string
 	for _, user := range c.order {
 		uses := false
+		if n := g.Nodes[user]; n != nil {
+			_, uses = n.Inputs[Input{kindFile, file}] // a COPY can read it too
+		}
 		if imageName, ok := strings.CutPrefix(user, imagePrefix); ok {
 			image := c.Images[imageName]
 			for _, value := range image.Args {
@@ -46,7 +51,7 @@ func (c *Config) PinUsers(name string) []string {
 				uses = uses || slices.ContainsFunc(files, reads)
 			}
 		} else {
-			uses = slices.ContainsFunc(c.Tests[strings.TrimPrefix(user, "test.")].Files, reads)
+			uses = uses || slices.ContainsFunc(c.Tests[strings.TrimPrefix(user, "test.")].Files, reads)
 		}
 		if uses {
 			users = append(users, user)
@@ -54,6 +59,9 @@ func (c *Config) PinUsers(name string) []string {
 	}
 	return users
 }
+
+// HasPin says whether git has the file of a pin, even one that can't be read.
+func (g *Graph) HasPin(name string) bool { return g.pins[name] != nil || g.pinErrors[name] != nil }
 
 // Pins reads the pins of one version of the repository. The errors are for the ones that it can't read.
 func Pins(tree *gittree.Tree, config *Config) (map[string]*pin.Pin, map[string]error) {

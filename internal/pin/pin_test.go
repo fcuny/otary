@@ -59,13 +59,16 @@ func TestParseErrors(t *testing.T) {
 	imagePin := `{"type": "image", "image": "debian", "tag": "forky", "digest": "sha256:` + a + `"}`
 	releasePin := `{"type": "release", "repo": "o/r", "files": {"amd64": {"tag": "v1", "sha256": "` + a + `"}, "arm64": {"tag": "v1", "sha256": "` + b + `"}}}`
 	for name, tc := range map[string]struct{ text, from, to, want string }{
-		"unknown field":         {gitPin, `"url"`, `"note": "x", "url"`, "unknown field"},
-		"unknown field in file": {releasePin, `"tag"`, `"url": "x", "tag"`, "unknown field"},
+		"unknown field":         {gitPin, `"url"`, `"note": "x", "url"`, "unknown object member name"},
+		"unknown field in file": {releasePin, `"tag"`, `"url": "x", "tag"`, "unknown object member name"},
 		"no commit":             {gitPin, `, "commit": "` + c + `"`, "", "no commit"},
 		"a short commit":        {gitPin, c, "cccc", "isn't a commit"},
 		"another type's field":  {gitPin, `"url"`, `"digest": "x", "url"`, "has no digest"},
 		"unknown type":          {gitPin, `"git"`, `"snapshot"`, "isn't a type of pin"},
-		"two pins":              {gitPin, "}", "} {}", "something after"},
+		"a field in capitals":   {gitPin, `"tag"`, `"Tag"`, "Tag"},
+		"a field twice":         {gitPin, `"tag"`, `"tag": "v0", "tag"`, "duplicate"},
+		"a file field twice":    {releasePin, `"tag"`, `"tag": "v0", "tag"`, "duplicate"},
+		"two pins":              {gitPin, "}", "} {}", "after top-level value"},
 		"a tag in the image":    {imagePin, `"debian"`, `"debian:forky"`, "have their own fields"},
 		"a short digest":        {imagePin, a, "aaaa", "isn't a digest"},
 		"no algorithm":          {imagePin, "sha256:", "", "isn't a digest"},

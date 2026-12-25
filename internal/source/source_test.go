@@ -55,8 +55,10 @@ func TestGit(t *testing.T) {
 			t.Errorf("%s: got %v", tag, err)
 		}
 	}
-	if _, err := Git(t.Context(), "https://user:secret@example.invalid/x", "v1"); err == nil || !strings.Contains(err.Error(), "credentials") || strings.Contains(err.Error(), "secret") {
-		t.Errorf("a URL with a password: got %v", err)
+	for _, url := range []string{"https://user:secret@example.invalid/x", "https://secret@example.invalid/x", "https://user:%zzsecret@example.invalid/x", "ssh://user:secret@example.invalid/x"} {
+		if _, err := Git(t.Context(), url, "v1"); err == nil || !strings.Contains(err.Error(), "the URL") || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: got %v", url, err)
+		}
 	}
 	if _, err := Git(t.Context(), "--upload-pack=touch "+dir+"/hacked", "v1"); err == nil || !strings.Contains(err.Error(), "'--upload-pack=touch") {
 		t.Errorf("a URL that looks like a flag: got %v", err)
