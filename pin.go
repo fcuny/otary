@@ -56,14 +56,15 @@ func newPinCommand() *cobra.Command {
 }
 
 func newPinAddCommand(repo *string) *cobra.Command {
-	var gitURL, image, release, tag string
+	var gitURL, image, release, tag, snapshot, date string
 	var files []string
 	cmd := &cobra.Command{
 		Use:   "add NAME",
 		Short: "Pin a version of a dependency",
 		Example: `  otary pin add bootc --git https://github.com/bootc-dev/bootc --tag v1.17.5
   otary pin add debian --image docker.io/library/debian:forky
-  otary pin add caddy --release caddyserver/caddy --tag v2.11.9 --file amd64=caddy_2.11.9_linux_amd64.deb`,
+  otary pin add caddy --release caddyserver/caddy --tag v2.11.9 --file amd64=caddy_2.11.9_linux_amd64.deb
+  otary pin add debian-packages --snapshot https://snapshot.debian.org/archive/debian --date 20261225T202854Z`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			byArch, err := parseFiles(files)
@@ -72,6 +73,14 @@ func newPinAddCommand(repo *string) *cobra.Command {
 			}
 			var find func(context.Context) (*pin.Pin, error)
 			switch {
+			case snapshot != "" && (date == "" || tag != "" || len(files) > 0):
+				return fmt.Errorf("--snapshot needs --date, and nothing else")
+			case snapshot != "":
+				find = func(context.Context) (*pin.Pin, error) {
+					return &pin.Pin{Type: pin.Snapshot, URL: snapshot, Date: date}, nil
+				}
+			case date != "":
+				return fmt.Errorf("--date is for --snapshot")
 			case image != "" && (tag != "" || len(files) > 0):
 				return fmt.Errorf("--image only needs the image with its tag")
 			case image != "":
@@ -95,8 +104,10 @@ func newPinAddCommand(repo *string) *cobra.Command {
 	cmd.Flags().StringVar(&release, "release", "", "the OWNER/REPO of a GitHub release")
 	cmd.Flags().StringVar(&tag, "tag", "", "the tag of the git repository or of the release")
 	cmd.Flags().StringArrayVar(&files, "file", nil, "ARCH=NAME, a file of the release. Repeat it for several architectures")
-	cmd.MarkFlagsOneRequired("git", "image", "release")
-	cmd.MarkFlagsMutuallyExclusive("git", "image", "release")
+	cmd.Flags().StringVar(&snapshot, "snapshot", "", "the URL of the snapshots of a distribution, without the date")
+	cmd.Flags().StringVar(&date, "date", "", "the date of the snapshot in UTC, such as 20261225T202854Z")
+	cmd.MarkFlagsOneRequired("git", "image", "release", "snapshot")
+	cmd.MarkFlagsMutuallyExclusive("git", "image", "release", "snapshot")
 	return cmd
 }
 

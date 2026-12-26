@@ -346,7 +346,7 @@ func TestRecipe(t *testing.T) {
 	}
 
 	got = graph(t, pinned).Nodes["image.base"].Recipe
-	if want := map[string]string{"DEBIAN": "example.com/debian@sha256:" + sumA, "TOOL": "v1.0.0", "TOOL_COMMIT": commitA}; !reflect.DeepEqual(got.Args, want) {
+	if want := map[string]string{"DEBIAN": "example.com/debian@sha256:" + sumA, "TOOL": "v1.0.0", "TOOL_COMMIT": commitA, "DATE": "20261218T000000Z"}; !reflect.DeepEqual(got.Args, want) {
 		t.Errorf("args: got %q, want %q", got.Args, want)
 	}
 }

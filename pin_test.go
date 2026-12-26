@@ -96,6 +96,14 @@ func TestPinCommands(t *testing.T) {
 		t.Errorf("got %s, want %s", got, want)
 	}
 	fails("already exists", add...)
+	got, err = r.otary("pin", "add", "packages", "--snapshot", "https://example.com/debian", "--date", "20261225T202854Z")
+	if want := "packages  20261225T202854Z  snapshot\n"; err != nil || got != want {
+		t.Fatalf("got %v %q, want %q", err, got, want)
+	}
+	if got, want := r.read("pins/packages.json"), "{\n  \"type\": \"snapshot\",\n  \"url\": \"https://example.com/debian\",\n  \"date\": \"20261225T202854Z\"\n}\n"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	fails("in the future", "pin", "add", "other", "--snapshot", "https://example.com/debian", "--date", "99991225T202854Z")
 	fails("has no tag v9", "pin", "add", "other", "--git", upstream.dir, "--tag", "v9")
 	if _, err := os.Stat(r.dir + "/pins/other.json"); err == nil {
 		t.Error("add wrote a pin that it didn't find")
@@ -122,6 +130,9 @@ func TestPinAddFlags(t *testing.T) {
 		"--file is for --release":   "--git u --tag t --file amd64=f",
 		"needs --file":              "--release o/r --tag t",
 		"use ARCH=NAME":             "--release o/r --tag t --file f",
+		"--snapshot needs --date":   "--snapshot u",
+		"and nothing else":          "--snapshot u --date d --tag t",
+		"--date is for --snapshot":  "--git u --tag t --date d",
 		"has amd64 twice":           "--release o/r --tag t --file amd64=f --file amd64=g",
 	} {
 		if _, err := r.otary(append([]string{"pin", "add", "x"}, strings.Fields(args)...)...); err == nil || !strings.Contains(err.Error(), want) {

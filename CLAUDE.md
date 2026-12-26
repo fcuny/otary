@@ -41,6 +41,9 @@ The test bed is [fcuny/os-images](https://github.com/fcuny/os-images): bootc ima
 | Only the default of a release arg counts in the hash | `build` uses the default. A release image has another value, so it never gets a hash as its tag |
 | `build` refuses a file that git converts | Its blob isn't what a checkout has. A filter needs the setup of the machine, so its output isn't in the hash |
 | `build` looks for `ONBUILD` in the history of the base images | They copy files that the hash can't cover. `podman image inspect` doesn't show the field, and `plan` doesn't use Podman |
+| Renovate updates the date of a snapshot, from Debian's list | It's the same pull request as the image, and `otary` needs no job of its own. The date in the tag of the image would be simpler, but security fixes would wait for the next image: up to 61 days for Ubuntu 24.04 |
+| A snapshot's date in the future is an error | Both servers answer it with today's packages, so the hash would stay the same while the packages change |
+| `otary` doesn't write the apt config | It would have to change what the Containerfile does. The README says how |
 | An image that needs a secret is an error | The hash can't cover the value of a secret. A skip could give an image signed with the old key |
 
 ## Details to get right
@@ -54,7 +57,7 @@ The test bed is [fcuny/os-images](https://github.com/fcuny/os-images): bootc ima
 - **Image digests.** Pin the digest of the index, so that one pin works for every architecture.
 - **The files of the pins.** Two-space indentation, a fixed field order and a newline at the end. Reject unknown fields.
 - **GitHub tokens.** Never print one, and only send it to the GitHub API. `otary` takes the checksums from the API, so it never follows the redirect of a download.
-- **The Renovate config in the README** is tested with Renovate 45.53.0: the validator accepts it, and git and image pins find their updates. Finding the update of a release pin isn't tested, because it needs a token. Neither is a real pull request.
+- **The Renovate config in the README** is tested with Renovate 45.53.0: the validator accepts it, and git, image and snapshot pins find their updates. The schedule isn't tested, because a local run ignores it. Finding the update of a release pin isn't tested, because it needs a token. Neither is a real pull request.
 - **A new tag with an old checksum** is an error in a release pin. Renovate keeps the checksum when the new release lacks the file. `accepted_move` accepts it, for a file that is the same in both.
 - **Hashes.** `version` in `internal/plan` is part of each one. Change it when the same input has to give another hash, such as when `build` gives other flags to Podman.
 - **Hash tags** have 12 digits. That's enough against accidents, but someone could make two inputs with the same 12. Use the whole hash in a registry.
@@ -77,11 +80,10 @@ Stop after each step, so that Franck can review it.
 2. **`pin`.** Done. `init`, `add`, `list` and `remove` for git, image and release pins, and the pins in `plan`.
 3. **`build`.** Done. It builds images with Podman, with their pins and their parents.
 4. **The pins of `os-images`,** on its `otary` branch, with the changes to its CI. This needs `build`.
-5. **Snapshot pins.** First find out what updates the date.
+5. **Snapshot pins.** Done in `otary`. Next, use them in `os-images`.
 6. **The SBOM.** To design.
 7. **Signing the UKI.** To design.
 
 ## Open questions
 
-- What updates the date of a snapshot pin, and how it moves together with the image. Renovate may not be able to.
 - Which registry keeps the images and the results of the tests, and which jobs may write to it.

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // RenovateConfig makes Renovate update the pins in the folder pins.
@@ -20,20 +21,22 @@ var RenovateConfig string
 
 // The types of pin.
 const (
-	Git     = "git"
-	Image   = "image"
-	Release = "release"
+	Git      = "git"
+	Image    = "image"
+	Release  = "release"
+	Snapshot = "snapshot" // the packages of a distribution on a date
 )
 
 // Pin is the exact version of a dependency. The order of the fields is the order in the file.
 type Pin struct {
 	Type         string          `json:"type"`
-	URL          string          `json:"url,omitempty"`   // git
+	URL          string          `json:"url,omitempty"`   // git and snapshot
 	Image        string          `json:"image,omitempty"` // image, without its tag
 	Repo         string          `json:"repo,omitempty"`  // release: OWNER/REPO
 	Tag          string          `json:"tag,omitempty"`   // git and image
 	Commit       string          `json:"commit,omitempty"`
 	Digest       string          `json:"digest,omitempty"`
+	Date         string          `json:"date,omitempty"`          // snapshot
 	Files        map[string]File `json:"files,omitempty"`         // release, by architecture
 	Versioning   string          `json:"versioning,omitempty"`    // for Renovate
 	AcceptedMove string          `json:"accepted_move,omitempty"` // git: the commit that the tag may have moved to
@@ -81,15 +84,16 @@ func (p *Pin) Check() error {
 		set   bool
 		types []string // that need it
 	}{
-		{"url", p.URL != "", []string{Git}},
+		{"url", p.URL != "", []string{Git, Snapshot}},
 		{"image", p.Image != "", []string{Image}},
 		{"repo", p.Repo != "", []string{Release}},
 		{"tag", p.Tag != "", []string{Git, Image}},
 		{"commit", p.Commit != "", []string{Git}},
 		{"digest", p.Digest != "", []string{Image}},
+		{"date", p.Date != "", []string{Snapshot}},
 		{"files", len(p.Files) > 0, []string{Release}},
 	}
-	if !slices.Contains([]string{Git, Image, Release}, p.Type) {
+	if !slices.Contains([]string{Git, Image, Release, Snapshot}, p.Type) {
 		return fmt.Errorf("%q isn't a type of pin", p.Type)
 	}
 	for _, f := range fields {
@@ -131,6 +135,15 @@ func (p *Pin) Check() error {
 				return fmt.Errorf("%q isn't a checksum", f.SHA256)
 			}
 		}
+	case Snapshot:
+		const layout = "20060102T150405Z"
+		date, err := time.Parse(layout, p.Date)
+		if err != nil || date.Format(layout) != p.Date { // Parse also takes fractions of a second
+			return fmt.Errorf("%q isn't a date: use one such as 20261225T202854Z", p.Date)
+		}
+		if date.After(time.Now()) {
+			return fmt.Errorf("the date %s is in the future: the server would answer with today's packages", p.Date)
+		}
 	}
 	return nil
 }
@@ -147,8 +160,11 @@ func (p *Pin) Encode() ([]byte, error) {
 
 func (p *Pin) arches() []string { return slices.Sorted(maps.Keys(p.Files)) }
 
-// Version is the tag.
+// Version is the tag, or the date of a snapshot.
 func (p *Pin) Version() string {
+	if p.Type == Snapshot {
+		return p.Date
+	}
 	for _, arch := range p.arches() {
 		return p.Files[arch].Tag
 	}
@@ -162,6 +178,8 @@ func (p *Pin) ID() string {
 		return short(p.Commit)
 	case p.Type == Image:
 		return short(p.Digest)
+	case p.Type == Snapshot:
+		return Snapshot // the date says it all
 	case len(p.Files) == 1:
 		return short(p.Files[p.arches()[0]].SHA256)
 	}
@@ -180,6 +198,8 @@ func (p *Pin) Field(name string) (string, error) {
 	}
 	fields := map[string]string{"tag": p.Version()}
 	switch p.Type {
+	case Snapshot:
+		fields = map[string]string{"date": p.Date}
 	case Git:
 		fields["version"], fields["commit"] = strings.TrimPrefix(p.Version(), "v"), p.Commit
 	case Image:

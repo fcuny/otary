@@ -178,7 +178,7 @@ It stops with an error when:
 
 ## What it doesn't cover
 
-**A hash can't see what a build downloads.** `apt-get install` gives other packages next week, with the same hash. An image that nobody changes then never gets its security updates. Until [package snapshots](#package-snapshots) work, build everything from time to time.
+**A hash can't see what a build downloads.** `apt-get install` gives other packages next week, with the same hash. An image that nobody changes then never gets its security updates. Pin the date of the packages with a [package snapshot](#package-snapshots), or build everything from time to time.
 
 `--unpinned` lists the image tags and the `ADD` downloads that can change. It doesn't look inside `RUN`.
 
@@ -213,6 +213,8 @@ debian  forky  d284dd278f6a
 $ otary pin add caddy --release caddyserver/caddy --tag v2.11.9 \
     --file amd64=caddy_2.11.9_linux_amd64.deb
 caddy  v2.11.9  bbea4aeaadc8
+$ otary pin add debian-packages --snapshot https://snapshot.debian.org/archive/debian --date 20261225T202854Z
+debian-packages  20261225T202854Z  snapshot
 ```
 
 | Flag | Meaning |
@@ -221,6 +223,8 @@ caddy  v2.11.9  bbea4aeaadc8
 | `--image REF` | A container image, with its registry and its tag. |
 | `--release OWNER/REPO` | Files of a GitHub release. Needs `--tag` and `--file`. |
 | `--file ARCH=NAME` | The file for an architecture. Repeat it for several. |
+| `--snapshot URL` | The packages of a distribution on a date. Needs `--date`. |
+| `--date DATE` | The date in UTC, such as `20261225T202854Z`. |
 
 You always give the version. `otary` doesn't look for the latest one: that's Renovate's job.
 
@@ -261,6 +265,7 @@ args = { DEBIAN = "pin.debian.ref", BOOTC_VERSION = "pin.bootc.tag", BOOTC_COMMI
 | git | `tag`, `version`, `commit` |
 | image | `ref`, `tag`, `digest` |
 | release | `tag`, `version`, `sha256.ARCH` |
+| snapshot | `date` |
 
 **A tag alone is an error.** An image that uses the `tag` or the `version` of a pin also has to use its `commit`, its `digest` or `ref`, or a `sha256`. The tag can move, and the hash wouldn't change. Check that value in the build, as above.
 
@@ -316,6 +321,14 @@ Deletes the file. It refuses while something uses the pin, and says what.
 }
 ```
 
+```json
+{
+  "type": "snapshot",
+  "url": "https://snapshot.debian.org/archive/debian",
+  "date": "20261225T202854Z"
+}
+```
+
 Each file of a release has its own `tag`, because Renovate can't update one tag for several checksums. They have to be the same.
 
 A git, image or release pin can also have a `versioning` field. `otary` ignores it. It tells Renovate how to order the tags, for a project that doesn't follow semver. k0s needs it:
@@ -340,14 +353,30 @@ This is the config that `init` prints. If you move the pins to another folder, c
       "matchStrings": [
         "$[type='git'].{\"datasource\": \"git-tags\", \"depName\": url, \"packageName\": url, \"currentValue\": tag, \"currentDigest\": commit, \"versioning\": versioning}",
         "$[type='image'].{\"datasource\": \"docker\", \"depName\": image, \"packageName\": image, \"currentValue\": tag, \"currentDigest\": digest, \"versioning\": versioning}",
-        "$[type='release'].$each(files, function($f) { {\"datasource\": \"github-release-attachments\", \"depName\": repo, \"packageName\": repo, \"currentValue\": $f.tag, \"currentDigest\": $f.sha256, \"versioning\": versioning} })"
+        "$[type='release'].$each(files, function($f) { {\"datasource\": \"github-release-attachments\", \"depName\": repo, \"packageName\": repo, \"currentValue\": $f.tag, \"currentDigest\": $f.sha256, \"versioning\": versioning} })",
+        "$[type='snapshot'].{\"datasource\": \"custom.snapshot\", \"depName\": url, \"packageName\": url, \"currentValue\": date, \"versioning\": \"regex:^(?<major>\\\\d{8})T\\\\d{6}Z$\"}"
       ]
+    }
+  ],
+  "customDatasources": {
+    "snapshot": {
+      "defaultRegistryUrlTemplate": "https://snapshot.debian.org/mr/timestamp/?archive=debian",
+      "transformTemplates": ["{\"releases\": result.debian.{\"version\": $, \"releaseTimestamp\": $replace($, /^(....)(..)(..)T(..)(..)(..)Z$/, \"$1-$2-$3T$4:$5:$6Z\")}}"]
+    }
+  },
+  "packageRules": [
+    {
+      "matchDatasources": ["custom.snapshot"],
+      "minimumReleaseAge": "1 day",
+      "schedule": ["* 0-3 * * 1"]
     }
   ]
 }
 ```
 
 Release pins need Renovate to have a GitHub token.
+
+Renovate proposes a new date for the [snapshots](#package-snapshots) every Monday, and only one that is at least a day old. It takes the dates from Debian's list, for Ubuntu too: Ubuntu's server has no list, but accepts any date. For an urgent fix, change the date yourself.
 
 An update changes only the pin, so two updates don't conflict. In a pull request, `otary plan` names the pin:
 
@@ -372,6 +401,7 @@ A skip says that nothing changed since that commit. It doesn't say that its test
 
 - `otary.toml` uses a pin or a field that doesn't exist.
 - A pin has a field that `otary` doesn't know, or misses one.
+- The date of a snapshot is in the future.
 - The files of a release have different tags.
 - An image uses the tag of a pin, but not what the tag stands for.
 - A release has a new tag, but a file kept its checksum. Renovate does that when the new release lacks the file.
@@ -393,31 +423,55 @@ The tag of an image can move: that's how `forky` gets its updates, and the diges
 
 ### Package snapshots
 
-**Planned. This section doesn't exist yet.**
+`apt-get install` gives the latest packages, and a hash can't see that. With a snapshot, the packages depend only on the date. A new date builds every image that uses it, and that's how an image gets its security updates.
 
-`apt-get install` gives the latest packages, and a hash can't see that. With a snapshot, the packages depend only on the date. A new date then builds every image that uses it, and that's how an image gets its security updates.
-
-The date would be a pin too:
-
-```json
-{
-  "type": "snapshot",
-  "url": "https://snapshot.debian.org/archive/debian",
-  "date": "20261220T000000Z"
-}
-```
-
-Write the URL of the snapshot in the apt sources, with the date from the pin:
+`otary` only passes the date to the build. The Containerfile has to use it:
 
 | Distribution | URL |
 |---|---|
 | Debian | `https://snapshot.debian.org/archive/debian/DATE` and `https://snapshot.debian.org/archive/debian-security/DATE` |
 | Ubuntu, for amd64 and arm64 | `https://snapshot.ubuntu.com/ubuntu/DATE` |
 
+Copy the apt sources of the image to a temporary file, with these URLs, and point apt to it:
+
+```
+Dir::Etc::sourcelist "/tmp/snapshot.sources";
+Dir::Etc::sourceparts "-";
+Acquire::Check-Valid-Until "false";
+Acquire::https::CAInfo "/run/ca-certificates.crt";
+APT::Update::Error-Mode "any";
+```
+
+`APT_CONFIG` has the path of this config. The image keeps its own sources, so the machines that run it still see updates.
+
+- **Give apt the certificates.** The official images have none. Mount the file from another image, for this step only. With plain HTTP, someone on the network could answer with the signed packages of another date.
+- **`Check-Valid-Until`** is off because Debian's index expires after a week. apt still checks the signatures.
+- **`Error-Mode`** makes `apt-get update` fail when a download fails. By default, it only prints a warning.
 - **Don't use apt's own `--snapshot` on Ubuntu.** On arm64, 22.04 and 24.04 ignore it in a new container, without a warning, and install today's packages.
-- **Update the image and the snapshot together.** If the image is newer than the snapshot, some packages don't install.
-- **Put the original sources back** at the end of the build. Otherwise, the machines that run the image never see an update.
-- **Debian's snapshots can expire,** some after a week. Set `Acquire::Check-Valid-Until` to `false` for the build. apt still checks the signatures.
+
+**A date in the future is an error.** Both servers answer it with today's packages, so it would pin nothing. For any other date, they take the last snapshot before it.
+
+**The image can't be newer than the snapshot.** Some packages then don't install. The other way around works. To get both updates in one pull request, group them in the config of Renovate:
+
+```json
+{
+  "packageRules": [
+    {
+      "groupName": "Debian",
+      "matchPackageNames": ["docker.io/library/debian", "https://snapshot.debian.org/archive/debian"],
+      "separateMajorMinor": false,
+      "schedule": ["* 0-3 * * 1"]
+    }
+  ]
+}
+```
+
+**If the snapshot is slow,** take only the index from it, and the packages from the normal server. apt gets a package from the snapshot when the normal server no longer has that version. In the sources, use `mirror+file:/tmp/mirrors.txt` as the URL, with this file (a tab before each `type` and `priority`):
+
+```
+http://archive.ubuntu.com/ubuntu	type:deb	priority:1
+https://snapshot.ubuntu.com/ubuntu/20261225T202854Z	priority:2
+```
 
 ### What a pin proves
 
