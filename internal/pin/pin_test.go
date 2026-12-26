@@ -24,6 +24,10 @@ func release(tag, amd64, arm64 string) *Pin {
 	return &Pin{Type: Release, Repo: "example/tool", Files: map[string]File{"amd64": {Tag: tag, SHA256: amd64}, "arm64": {Tag: tag, SHA256: arm64}}}
 }
 
+func snapshot(date string) *Pin {
+	return &Pin{Type: Snapshot, URL: "https://example.com/packages", Date: date}
+}
+
 // What Encode writes, Parse has to read, and a Renovate update only changes the lines it has to.
 func TestEncode(t *testing.T) {
 	p := git("v1.0.0", c)
@@ -36,7 +40,7 @@ func TestEncode(t *testing.T) {
   "versioning": "regex:^v(?<major>\\d+)$"
 }
 `
-	for _, p := range []*Pin{p, image("forky", a), release("v1.0.0", a, b)} {
+	for _, p := range []*Pin{p, image("forky", a), release("v1.0.0", a, b), snapshot("20261225T202854Z")} {
 		text, err := p.Encode()
 		if err != nil {
 			t.Fatal(err)
@@ -58,13 +62,14 @@ func TestParseErrors(t *testing.T) {
 	gitPin := `{"type": "git", "url": "u", "tag": "v1", "commit": "` + c + `"}`
 	imagePin := `{"type": "image", "image": "debian", "tag": "forky", "digest": "sha256:` + a + `"}`
 	releasePin := `{"type": "release", "repo": "o/r", "files": {"amd64": {"tag": "v1", "sha256": "` + a + `"}, "arm64": {"tag": "v1", "sha256": "` + b + `"}}}`
+	snapshotPin := `{"type": "snapshot", "url": "u", "date": "20261225T202854Z"}`
 	for name, tc := range map[string]struct{ text, from, to, want string }{
 		"unknown field":         {gitPin, `"url"`, `"note": "x", "url"`, "unknown object member name"},
 		"unknown field in file": {releasePin, `"tag"`, `"url": "x", "tag"`, "unknown object member name"},
 		"no commit":             {gitPin, `, "commit": "` + c + `"`, "", "no commit"},
 		"a short commit":        {gitPin, c, "cccc", "isn't a commit"},
 		"another type's field":  {gitPin, `"url"`, `"digest": "x", "url"`, "has no digest"},
-		"unknown type":          {gitPin, `"git"`, `"snapshot"`, "isn't a type of pin"},
+		"unknown type":          {gitPin, `"git"`, `"tarball"`, "isn't a type of pin"},
 		"a field in capitals":   {gitPin, `"tag"`, `"Tag"`, "Tag"},
 		"a field twice":         {gitPin, `"tag"`, `"tag": "v0", "tag"`, "duplicate"},
 		"a file field twice":    {releasePin, `"tag"`, `"tag": "v0", "tag"`, "duplicate"},
@@ -78,6 +83,12 @@ func TestParseErrors(t *testing.T) {
 		"no tag for a file":     {releasePin, `"tag": "v1", `, "", "no tag"},
 		"a bad checksum":        {releasePin, a, "aaaa", "isn't a checksum"},
 		"a URL as the repo":     {releasePin, "o/r", "https://github.com/o/r", "OWNER/REPO"},
+		"no date":               {snapshotPin, `, "date": "20261225T202854Z"`, "", "no date"},
+		"a day":                 {snapshotPin, "20261225T202854Z", "20261225", "isn't a date"},
+		"a day that isn't":      {snapshotPin, "20261225T202854Z", "20260230T000000Z", "isn't a date"},
+		"half a second":         {snapshotPin, "54Z", "54.5Z", "isn't a date"},
+		"a date in the future":  {snapshotPin, "2026", "9999", "in the future"},
+		"a tag for a snapshot":  {snapshotPin, `"url"`, `"tag": "forky", "url"`, "has no tag"},
 		"no files":              {`{"type": "release", "repo": "o/r"}`, "", "", "no files"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -87,7 +98,7 @@ func TestParseErrors(t *testing.T) {
 			}
 		})
 	}
-	for _, text := range []string{gitPin, imagePin, releasePin} {
+	for _, text := range []string{gitPin, imagePin, releasePin, snapshotPin} {
 		if _, err := Parse([]byte(text)); err != nil {
 			t.Errorf("%v: %s", err, text)
 		}
@@ -109,6 +120,7 @@ func TestField(t *testing.T) {
 		{release("v2.0.0", a, b), "version", "2.0.0"},
 		{release("v2.0.0", a, b), "tag", "v2.0.0"},
 		{release("v2.0.0", a, b), "sha256.arm64", b},
+		{snapshot("20261225T202854Z"), "date", "20261225T202854Z"},
 	} {
 		if got, err := tc.pin.Field(tc.field); err != nil || got != tc.want {
 			t.Errorf("%s of a %s pin: got %q, %v", tc.field, tc.pin.Type, got, err)
@@ -121,6 +133,9 @@ func TestField(t *testing.T) {
 	}
 	if _, err := git("v1", c).Field("sha256.amd64"); err == nil {
 		t.Error("a git pin has no checksum")
+	}
+	if _, err := snapshot("20261225T202854Z").Field("tag"); err == nil || !strings.HasSuffix(err.Error(), "no field tag, only date") {
+		t.Errorf("a snapshot has no tag: got %v", err)
 	}
 }
 
@@ -149,6 +164,8 @@ func TestCheckUpdate(t *testing.T) {
 		"another repository":              {git("v1", c), elsewhere, ""},
 		"a new image digest":              {image("forky", a), image("forky", b), ""},
 		"a new release":                   {release("v1", a, b), release("v2", b, a), ""},
+		"a new date":                      {snapshot("20261218T000000Z"), snapshot("20261225T202854Z"), ""},
+		"an older date":                   {snapshot("20261225T202854Z"), snapshot("20261218T000000Z"), ""},
 		"a changed file":                  {release("v1", a, b), release("v1", a, a), "checksum for arm64"},
 		"an accepted file":                {release("v1", a, b), acceptedFile, ""},
 		"a release without the arm64 one": {release("v1", a, b), release("v2", b, b), "still the one of v1"},
@@ -176,6 +193,7 @@ func TestChange(t *testing.T) {
 		{git("v1", c), elsewhere, "https://example.com/tool -> https://example.com/fork"},
 		{image("forky", a), image("forky", b), "forky aaaaaaaaaaaa -> bbbbbbbbbbbb"},
 		{release("v1", a, b), release("v1", a, a), "v1 arm64 bbbbbbbbbbbb -> aaaaaaaaaaaa"},
+		{snapshot("20261218T000000Z"), snapshot("20261225T202854Z"), "20261218T000000Z -> 20261225T202854Z"},
 		{git("v1", c), git("v1", c), ""},
 	} {
 		if got := Change(tc.old, tc.now); got != tc.want {

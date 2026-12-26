@@ -7,8 +7,22 @@
       "matchStrings": [
         "$[type='git'].{\"datasource\": \"git-tags\", \"depName\": url, \"packageName\": url, \"currentValue\": tag, \"currentDigest\": commit, \"versioning\": versioning}",
         "$[type='image'].{\"datasource\": \"docker\", \"depName\": image, \"packageName\": image, \"currentValue\": tag, \"currentDigest\": digest, \"versioning\": versioning}",
-        "$[type='release'].$each(files, function($f) { {\"datasource\": \"github-release-attachments\", \"depName\": repo, \"packageName\": repo, \"currentValue\": $f.tag, \"currentDigest\": $f.sha256, \"versioning\": versioning} })"
+        "$[type='release'].$each(files, function($f) { {\"datasource\": \"github-release-attachments\", \"depName\": repo, \"packageName\": repo, \"currentValue\": $f.tag, \"currentDigest\": $f.sha256, \"versioning\": versioning} })",
+        "$[type='snapshot'].{\"datasource\": \"custom.snapshot\", \"depName\": url, \"packageName\": url, \"currentValue\": date, \"versioning\": \"regex:^(?<major>\\\\d{8})T\\\\d{6}Z$\"}"
       ]
+    }
+  ],
+  "customDatasources": {
+    "snapshot": {
+      "defaultRegistryUrlTemplate": "https://snapshot.debian.org/mr/timestamp/?archive=debian",
+      "transformTemplates": ["{\"releases\": result.debian.{\"version\": $, \"releaseTimestamp\": $replace($, /^(....)(..)(..)T(..)(..)(..)Z$/, \"$1-$2-$3T$4:$5:$6Z\")}}"]
+    }
+  },
+  "packageRules": [
+    {
+      "matchDatasources": ["custom.snapshot"],
+      "minimumReleaseAge": "1 day",
+      "schedule": ["* 0-3 * * 1"]
     }
   ]
 }

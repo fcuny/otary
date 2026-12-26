@@ -22,7 +22,7 @@ path = "deps/pins"
 
 [image.base]
 context = "base"
-args = { DEBIAN = "pin.debian.ref", TOOL = "pin.tool.tag", TOOL_COMMIT = "pin.tool.commit" }
+args = { DEBIAN = "pin.debian.ref", TOOL = "pin.tool.tag", TOOL_COMMIT = "pin.tool.commit", DATE = "pin.packages.date" }
 
 [image.web]
 context = "web"
@@ -32,11 +32,12 @@ args = { BASE = "image.base", VERSION = "pin.web.version", SUM = "pin.web.sha256
 images = ["web"]
 files = ["deps/pins/registry.json"]
 `,
-	"base/Containerfile":      "ARG DEBIAN\nFROM ${DEBIAN}\nARG TOOL\nARG TOOL_COMMIT\nRUN clone $TOOL $TOOL_COMMIT\n",
+	"base/Containerfile":      "ARG DEBIAN\nFROM ${DEBIAN}\nARG TOOL\nARG TOOL_COMMIT\nARG DATE\nRUN clone $TOOL $TOOL_COMMIT $DATE\n",
 	"web/Containerfile":       "ARG BASE\nFROM ${BASE}\nARG VERSION\nARG SUM\nRUN fetch $VERSION $SUM\n",
 	"deps/pins/debian.json":   `{"type": "image", "image": "example.com/debian", "tag": "forky", "digest": "sha256:` + sumA + `"}`,
 	"deps/pins/tool.json":     `{"type": "git", "url": "https://example.com/tool", "tag": "v1.0.0", "commit": "` + commitA + `"}`,
 	"deps/pins/web.json":      `{"type": "release", "repo": "example/web", "files": {"amd64": {"tag": "v1.0.0", "sha256": "` + sumA + `"}, "arm64": {"tag": "v1.0.0", "sha256": "` + sumA + `"}}}`,
+	"deps/pins/packages.json": `{"type": "snapshot", "url": "https://example.com/packages", "date": "20261218T000000Z"}`,
 	"deps/pins/registry.json": `{"type": "image", "image": "example.com/registry", "tag": "2", "digest": "sha256:` + sumA + `"}`,
 	"deps/pins/unused.json":   `{"type": "git", "url": "https://example.com/unused", "tag": "v1.0.0", "commit": "` + commitA + `"}`,
 	"deps/pins/README.md":     "not a pin",
@@ -72,6 +73,7 @@ func TestPinUpdates(t *testing.T) {
 		"a git pin":      {bump("tool", "v1.0.0", "v1.0.1", commitA, commitB), everything, "test.web", "tool v1.0.0 -> v1.0.1 (base > web)"},
 		"an image pin":   {bump("debian", sumA, sumB), everything, "image.base", "debian forky aaaaaaaaaaaa -> bbbbbbbbbbbb"},
 		"a release pin":  {bump("web", "v1.0.0", "v2.0.0", sumA, sumB), "image.web test.web", "image.web", "web v1.0.0 -> v2.0.0"},
+		"a snapshot":     {bump("packages", "20261218", "20261225"), everything, "image.web", "packages 20261218T000000Z -> 20261225T000000Z (base)"},
 		"a test's pin":   {bump("registry", sumA, sumB), "test.web", "test.web", "deps/pins/registry.json"},
 		"an unused pin":  {bump("unused", "v1.0.0", "v1.0.1", commitA, commitB), "", "", ""},
 		"not a value":    {bump("tool", `"tag"`, `"versioning": "semver", "tag"`), "", "", ""},
@@ -106,6 +108,7 @@ func TestPinErrors(t *testing.T) {
 	}{
 		"deleted":                {map[string]string{pinFile("tool"): ""}, "TOOL uses pin.tool, but git has no deps/pins/tool.json"},
 		"typo in the name":       {config("pin.tool.tag", "pin.tol.tag"), "git has no deps/pins/tol.json"},
+		"a date in the future":   {bump("packages", "2026", "9999"), "deps/pins/packages.json: the date 99991218T000000Z is in the future"},
 		"typo in the field":      {config("pin.tool.tag", "pin.tool.tga"), "no field tga"},
 		"no field":               {config("pin.tool.tag", "pin.tool"), "use pin.NAME.FIELD"},
 		"no section":             {config("[pin]\npath = \"deps/pins\"", ""), "no [pin] section"},
@@ -129,7 +132,7 @@ func TestTagWithoutWhatItStandsFor(t *testing.T) {
 	config := func(from, to string) map[string]string {
 		return map[string]string{"otary.toml": strings.Replace(pinned["otary.toml"], from, to, 1)}
 	}
-	inVain := map[string]string{"base/Containerfile": "ARG DEBIAN\nFROM scratch AS unused\nARG TOOL_COMMIT\nFROM ${DEBIAN}\nARG TOOL\nRUN clone $TOOL\n"} // only a stage that nobody needs has the commit
+	inVain := map[string]string{"base/Containerfile": "ARG DEBIAN\nFROM scratch AS unused\nARG TOOL_COMMIT\nFROM ${DEBIAN}\nARG TOOL\nARG DATE\nRUN clone $TOOL $DATE\n"} // only a stage that nobody needs has the commit
 	for name, tc := range map[string]struct {
 		changes map[string]string
 		want    string
@@ -186,7 +189,7 @@ func TestOldVersionWithoutPins(t *testing.T) {
 	for name, changes := range map[string]map[string]string{
 		"no pin":     {pinFile("tool"): ""},
 		"a bad pin":  bump("tool", commitA, "x"),
-		"no section": {"otary.toml": strings.NewReplacer("[pin]\npath = \"deps/pins\"", "", "pin.tool.tag", "v1.0.0", "pin.tool.commit", commitB, "pin.debian.ref", "example.com/debian", "pin.web.version", "1", "pin.web.sha256.arm64", "x").Replace(pinned["otary.toml"])},
+		"no section": {"otary.toml": strings.NewReplacer("[pin]\npath = \"deps/pins\"", "", "pin.tool.tag", "v1.0.0", "pin.tool.commit", commitB, "pin.packages.date", "20261218T000000Z", "pin.debian.ref", "example.com/debian", "pin.web.version", "1", "pin.web.sha256.arm64", "x").Replace(pinned["otary.toml"])},
 	} {
 		t.Run(name, func(t *testing.T) {
 			files := withPins(changes)
