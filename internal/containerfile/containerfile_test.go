@@ -159,6 +159,16 @@ COPY --from=example.com/files / /
 	}
 }
 
+func TestPlatforms(t *testing.T) {
+	const amd, arm = "linux/amd64", "linux/arm64/v8"
+	const text = "ARG P=" + amd + "\nFROM --platform=$P x AS a\nFROM --platform=" + arm + " x AS b\nFROM a AS c\nCOPY --from=b / /\nFROM --platform=$TARGETPLATFORM b AS d\nFROM --platform=" + arm + " a AS e\nFROM x AS f\nCOPY --from=a / /\n"
+	for target, want := range map[string][]string{"a": {amd}, "c": {amd}, "d": {arm}, "e": {arm, amd}, "f": nil, "": nil} {
+		if got := read(t, text, Options{Target: target}).Platforms; !slices.Equal(got, want) {
+			t.Errorf("%q: got %q, want %q", target, got, want)
+		}
+	}
+}
+
 func TestArgInADefault(t *testing.T) {
 	r := read(t, "ARG X=a\nARG Y=example.com/$X\nARG Z=$Y\nFROM $Z\n", Options{Args: map[string]string{"X": "b"}})
 	if want := []Base{{"example.com/b", ""}}; !slices.Equal(r.Bases, want) {

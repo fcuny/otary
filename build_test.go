@@ -3,12 +3,14 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,23 +19,39 @@ import (
 
 // fakePodman keeps the names of the images that it builds in $FAKE/images. It writes its arguments to
 // $FAKE/log, with the files that it gets and without what changes in each run.
+// It runs on linux/arm64. $FAKE/images has the name and the platform of each image, with the newest one last.
+// $FAKE/only-NAME has the platform of an image that only has one, and $FAKE/gone-NAME makes its pull fail.
 const fakePodman = `#!/bin/sh
+for a; do last=$a; done
 case "$1 $2" in
-"image exists") [ ! -e "$FAKE/broken" ] || exit 125; grep -qxF -e "$3" "$FAKE/images"; exit;;
-"image inspect") for a; do last=$a; done; cat "$FAKE/history-$(basename "$last")"; exit;;
-"pull "*) echo "$@" >> "$FAKE/log"; for a; do last=$a; done; echo "$last" >> "$FAKE/images"; exit;;
+"info "*) echo linux/arm64; exit;;
+"image exists") [ ! -e "$FAKE/broken" ] || exit 125; grep -qF -e "$3 " "$FAKE/images"; exit;;
+"image inspect")
+	case $4 in
+	*Architecture*) grep -F -e "$last " "$FAKE/images" | tail -n 1 | cut -d ' ' -f 2;;
+	*) cat "$FAKE/history-$(basename "$last")";;
+	esac
+	exit;;
+"pull --platform")
+	echo "$@" >> "$FAKE/log"
+	[ ! -e "$FAKE/gone-$(basename "$last")" ] || exit 125
+	only=$FAKE/only-$(basename "$last")
+	if [ -e "$only" ]; then platform=$(cat "$only"); else platform=$3; fi
+	echo "$last $platform" >> "$FAKE/images"
+	exit;;
 esac
 echo "$@" | sed -E "s#/[^ ]*/otary[^/ ]*/#TMP/#g; s#:[0-9a-f]{12}#:HASH#g" >> "$FAKE/log"
-tag= last=
+tag= platform= last=
 for a; do
 	case $a in keys=*) (cd "${a#*=}" && find . -type f | sort | sed 's/^/  keys /') >> "$FAKE/log";; esac
 	[ "$last" != --tag ] || tag=$a
+	[ "$last" != --platform ] || platform=$a
 	last=$a
 done
 (cd "$last" && find . -type f | sort | sed 's/^/  /') >> "$FAKE/log"
 echo "output of podman"
 ! grep -q FAIL "$last/Containerfile" || exit 1
-echo "$tag" >> "$FAKE/images"
+echo "$tag $platform" >> "$FAKE/images"
 `
 
 type fake struct {
@@ -148,9 +166,9 @@ func TestBuildCommand(t *testing.T) {
 	check("base", build("base"), `image.tool  built  HASH  localhost/otary/tool:HASH
 image.base  built  HASH  localhost/otary/base:HASH
 `)
-	check("podman for base", f.log(), `build --no-cache --no-hostname --no-hosts --tag localhost/otary/tool:HASH --target tool --build-arg COMMIT=`+commitA+` --build-arg TAG=v1.0.0 TMP/context
+	check("podman for base", f.log(), `build --no-cache --no-hostname --no-hosts --platform linux/arm64 --tag localhost/otary/tool:HASH --target tool --build-arg COMMIT=`+commitA+` --build-arg TAG=v1.0.0 TMP/context
   ./Containerfile
-build --no-cache --no-hostname --no-hosts --tag localhost/otary/base:HASH --build-arg MODE=a b --build-arg TOOL=localhost/otary/tool:HASH TMP/context
+build --no-cache --no-hostname --no-hosts --platform linux/arm64 --tag localhost/otary/base:HASH --build-arg MODE=a b --build-arg TOOL=localhost/otary/tool:HASH TMP/context
   ./Containerfile
   ./rootfs/etc/a
 `)
@@ -158,7 +176,7 @@ build --no-cache --no-hostname --no-hosts --tag localhost/otary/base:HASH --buil
 	check("app", build("app", "base", "app"), `image.base  skip   HASH  localhost/otary/base:HASH
 image.app   built  HASH  localhost/otary/app:HASH
 `)
-	check("podman for app", f.log(), `build --no-cache --no-hostname --no-hosts --tag localhost/otary/app:HASH --build-arg BASE=localhost/otary/base:HASH --build-context keys=TMP/0 TMP/context
+	check("podman for app", f.log(), `build --no-cache --no-hostname --no-hosts --platform linux/arm64 --tag localhost/otary/app:HASH --build-arg BASE=localhost/otary/base:HASH --build-context keys=TMP/0 TMP/context
   keys ./pub.pem
   ./Containerfile
   ./file
@@ -171,7 +189,7 @@ image.app   built  HASH  localhost/otary/app:HASH
 		check("release", build("app", "--release-arg", "RELEASE=a=b", "--tag", "example.com/app:v7"), `image.base  skip   HASH  localhost/otary/base:HASH
 image.app   built  HASH  example.com/app:v7
 `)
-		want := "build --no-cache --no-hostname --no-hosts --tag example.com/app:v7 --build-arg BASE=localhost/otary/base:HASH --build-arg RELEASE=a=b --build-context"
+		want := "build --no-cache --no-hostname --no-hosts --platform linux/arm64 --tag example.com/app:v7 --build-arg BASE=localhost/otary/base:HASH --build-arg RELEASE=a=b --build-context"
 		if got := f.log(); !strings.HasPrefix(got, want) {
 			t.Errorf("podman for release: got\n%s\nwant\n%s", got, want)
 		}
@@ -203,7 +221,7 @@ func TestBuildOnBase(t *testing.T) {
 			t.Errorf("%s: got %v\n%s", line, err, out)
 		}
 	}
-	if got, want := f.log(), "pull example.com/parent\n"; got != want { // once, and nothing is built
+	if got, want := f.log(), "pull --platform linux/arm64 example.com/parent\n"; got != want { // once, and nothing is built
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 	history("parent", "RUN x\n")
@@ -215,6 +233,94 @@ func TestBuildOnBase(t *testing.T) {
 	if out, err := r.otary("build", "outside"); err != nil || !strings.Contains(out, "  skip   ") {
 		t.Errorf("again: got %v\n%s", err, out)
 	}
+}
+
+func (f fake) write(name, text string) {
+	f.t.Helper()
+	if err := os.WriteFile(filepath.Join(f.dir, name), []byte(text), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// Podman builds from an image for another architecture, and only warns about it.
+func TestBuildArchitecture(t *testing.T) {
+	const parent, arm, amd = "example.com/parent", "linux/arm64", "linux/amd64"
+	const pull = "pull --platform " + arm + " " + parent + "\n"
+	for _, test := range []struct {
+		name          string
+		containerfile string
+		files         map[string]string // of the fake Podman
+		pulls, fails  string
+	}{
+		{name: "the right one", files: map[string]string{"images": parent + " " + arm + "\n"}},
+		{name: "another one, of an image with several", files: map[string]string{"images": parent + " " + amd + "\n"}, pulls: pull},
+		{name: "an image with only another one", files: map[string]string{"only-parent": amd}, pulls: pull,
+			fails: "image.x: example.com/parent is for linux/amd64, and the build needs linux/arm64"},
+		{name: "another one, and no registry", files: map[string]string{"images": parent + " " + amd + "\n", "gone-parent": ""}, pulls: pull,
+			fails: "image.x: example.com/parent is for linux/amd64, and the build needs linux/arm64: podman pull: exit status 125"},
+		{name: "no image", files: map[string]string{"gone-parent": ""}, pulls: pull, fails: "image.x: podman pull: exit status 125"},
+		{name: "both in one build", containerfile: "FROM --platform=linux/amd64 example.com/parent AS a\nFROM example.com/parent\nCOPY --from=a / /\n",
+			pulls: pull + "pull --platform linux/amd64 example.com/parent\n"}, // from the last stage
+		{name: "a variant", containerfile: "FROM --platform=linux/arm64/v8 example.com/parent\n", files: map[string]string{"images": parent + " " + arm + "\n"}},
+		{name: "the last stage", containerfile: "FROM --platform=linux/amd64 example.com/parent\n",
+			fails: "image.x: the last stage is for linux/amd64, and this machine is linux/arm64"},
+		{name: "a stage below the last one", containerfile: "FROM --platform=linux/amd64 example.com/parent AS a\nFROM a\n",
+			fails: "image.x: the last stage is for linux/amd64, and this machine is linux/arm64"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r, f := newRepo(t), newFake(t)
+			r.write("otary.toml", "[image.x]\ncontext = \"x\"\n")
+			r.write("x/Containerfile", cmp.Or(test.containerfile, "FROM example.com/parent\n"))
+			f.write("history-parent", "RUN x\n")
+			for name, text := range test.files {
+				f.write(name, text)
+			}
+			out, err := r.otary("build", "x")
+			pulls, build, built := strings.Cut(f.log(), "build ")
+			if pulls != test.pulls {
+				t.Errorf("got the pulls\n%s\nwant\n%s", pulls, test.pulls)
+			}
+			if test.fails != "" {
+				if err == nil || !strings.Contains(err.Error(), test.fails) || built {
+					t.Errorf("got %v, want %q\n%s%s", err, test.fails, out, build)
+				}
+			} else if err != nil || !strings.Contains(build, "--platform linux/arm64 ") {
+				t.Errorf("got %v\n%s%s", err, out, build)
+			}
+		})
+	}
+}
+
+// The hash doesn't cover the architecture, so an image for another one can have the right name.
+func TestBuildOtherArchitecture(t *testing.T) {
+	r, f := buildRepo(t), newFake(t)
+	build := func(want ...string) {
+		t.Helper()
+		out, err := r.otary("build", "app")
+		var got []string
+		for line := range strings.Lines(out) {
+			got = append(got, strings.Join(strings.Fields(line)[:2], " "))
+		}
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("got %v %q, want %q", err, got, want)
+		}
+	}
+	build("image.tool built", "image.base built", "image.app built")
+	build("image.app skip")
+	images, err := os.ReadFile(filepath.Join(f.dir, "images"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := ""
+	for line := range strings.Lines(string(images)) {
+		if !strings.Contains(line, "/tool:") {
+			line = strings.Replace(line, "arm64", "amd64", 1)
+		}
+		other += line
+	}
+	f.write("images", other)
+	build("image.tool skip", "image.base built", "image.app built")
+	build("image.app skip")
 }
 
 func TestReleaseTag(t *testing.T) {
@@ -326,6 +432,20 @@ contexts = { keys = ["keys/pub.pem"] }
 	if out, err := r.otary("build", id+"-on-parent"); err == nil || !strings.Contains(err.Error(), `has "ONBUILD COPY . /app/" in its history`) {
 		t.Errorf("ONBUILD: got %v\n%s", err, out)
 	}
+	// An image for another architecture. The name has no registry, so Podman can't get the right one.
+	machine, other := strings.TrimSpace(string(podman("info", "--format", "{{.Host.OS}}/{{.Host.Arch}}"))), "linux/amd64"
+	if machine == other {
+		other = "linux/arm64"
+	}
+	foreign := "localhost/" + id + "-foreign"
+	r.write("foreign/Containerfile", "FROM scratch\nLABEL x=y\n")
+	podman("build", "-q", "--platform", other, "--tag", foreign, filepath.Join(r.dir, "foreign"))
+	t.Cleanup(func() { _ = exec.Command("podman", "rmi", foreign).Run() })
+	r.write("on-foreign/Containerfile", "FROM "+foreign+"\nLABEL x=z\n")
+	r.write("otary.toml", "[image."+id+"-on-foreign]\ncontext = \"on-foreign\"\n")
+	if out, err := r.otary("build", id+"-on-foreign"); err == nil || !strings.Contains(err.Error(), foreign+" is for "+other+", and the build needs "+machine) {
+		t.Errorf("another architecture: got %v\n%s", err, out)
+	}
 	r.write("otary.toml", config)
 
 	out, err := r.otary("build", app)
@@ -376,5 +496,11 @@ contexts = { keys = ["keys/pub.pem"] }
 	}
 	if out, err := r.otary("build", app); err != nil || strings.Count(out, "\n") != 1 || !strings.Contains(out, "  skip   ") || label(image) != "1" {
 		t.Errorf("again: got %v\n%s", err, out)
+	}
+
+	defer func(id string) { podman("rmi", id) }(strings.TrimSpace(string(podman("image", "inspect", "--format", "{{.Id}}", image))))
+	podman("tag", foreign, image)
+	if out, err := r.otary("build", app); err != nil || strings.Count(out, "  built  ") != 1 || label(image) != "1" {
+		t.Errorf("an image for another architecture has its name: got %v\n%s", err, out)
 	}
 }

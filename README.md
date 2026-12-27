@@ -97,9 +97,16 @@ The last column is the name of the image in Podman. These lines go to stdout, an
 - **`otary` always uses `--no-cache`,** so Podman runs every step of an image that changed. It has [a bug](https://github.com/containers/buildah/issues/5501) that can reuse a layer with the old value of an arg. That would store the old image under the new hash. If a step takes long, put it in an image of its own, as a stage with a `target`.
 - `otary` always uses `--no-hostname` and `--no-hosts`. Otherwise, Podman mounts its own `/etc/hostname` and `/etc/hosts`, and a Containerfile can't remove them.
 
-It builds for the architecture of the machine.
-
 **On a Mac, some images don't build.** Podman 6.2 loses `--no-hostname` on the way to its VM, so a step that removes `/etc/hostname` fails with "Device or resource busy". Build these images on Linux.
+
+### Architecture
+
+`otary` builds for the architecture of the machine that Podman runs on.
+
+- **A base image has to exist for it.** If Podman has another copy, `otary` pulls the right one. If the image only has another architecture, `build` stops. Podman would build from it, and only print a warning.
+- **It builds again when Podman has the image for another architecture,** because the hash doesn't cover the architecture.
+- A stage can use an image for another architecture, with `FROM --platform=linux/amd64 IMAGE`. The last stage can't, because Podman would give the result the wrong label.
+- `otary` doesn't check an image that only a `COPY --from=IMAGE` or a mount names. Podman uses it for any architecture if it only has one. Give it a `FROM` of its own, so that `otary` checks it.
 
 ### Release images
 
@@ -121,6 +128,7 @@ image.web   built  5e0c1d9a7b42  ghcr.io/example/web:v7
 
 - **An image needs a secret,** with `RUN --mount=type=secret` or `type=ssh`. The hash can't cover the value of a secret. After you change a key, a skip could give you an image signed with the old one.
 - **An image starts from one with `ONBUILD`,** because `otary` can't tell which files it copies. `plan` can't see this. `build` finds it in the history of the image that a `FROM` names, and pulls that image first if Podman doesn't have it. The history keeps these lines, so an image that was built on one with `ONBUILD` is an error too.
+- **An image starts from one for another architecture.** See [Architecture](#architecture).
 - A file is in a submodule, because `otary` only has a reference to it.
 - git converts a file, with `filter` (Git LFS, git-crypt), `ident`, `working-tree-encoding` or `eol=crlf` in `.gitattributes`. What git stores isn't what you see on disk.
 - Podman fails. The images that are already built stay.
