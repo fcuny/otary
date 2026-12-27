@@ -21,6 +21,7 @@ import (
 // $FAKE/log, with the files that it gets and without what changes in each run.
 // It runs on linux/arm64. $FAKE/images has the name and the platform of each image, with the newest one last.
 // $FAKE/only-NAME has the platform of an image that only has one, and $FAKE/gone-NAME makes its pull fail.
+// Every image has the ID 1d1d, save writes it to the archive, and Syft finds what $FAKE/syft has.
 const fakePodman = `#!/bin/sh
 for a; do last=$a; done
 case "$1 $2" in
@@ -29,6 +30,7 @@ case "$1 $2" in
 "image inspect")
 	case $4 in
 	*Architecture*) grep -F -e "$last " "$FAKE/images" | tail -n 1 | cut -d ' ' -f 2;;
+	*.Id*) echo 1d1d;;
 	*) cat "$FAKE/history-$(basename "$last")";;
 	esac
 	exit;;
@@ -41,6 +43,10 @@ case "$1 $2" in
 	exit;;
 esac
 echo "$@" | sed -E "s#/[^ ]*/otary[^/ ]*/#TMP/#g; s#:[0-9a-f]{12}#:HASH#g" >> "$FAKE/log"
+case $1 in
+save) echo "$last" > "$6"; exit;;
+run) [ "$(cat "${8%%:*}")" = 1d1d ] && cat "$FAKE/syft"; exit;;
+esac
 tag= platform= last=
 for a; do
 	case $a in keys=*) (cd "${a#*=}" && find . -type f | sort | sed 's/^/  keys /') >> "$FAKE/log";; esac

@@ -82,6 +82,11 @@ func New(tree *gittree.Tree, config *Config) (*Graph, error) {
 			return nil, err
 		}
 	}
+	if config.SBOM != nil {
+		if _, err := g.Syft(); err != nil {
+			return nil, err
+		}
+	}
 	return g, nil
 }
 
@@ -269,8 +274,11 @@ func fileInputs(files map[string]string) map[Input]string {
 	return inputs
 }
 
-// Uses says whether an image or a test reads a file, or gets a value from it.
+// Uses says whether an image or a test reads a file, or gets a value from it. The SBOM counts too.
 func (g *Graph) Uses(file string) bool {
+	if name, ok := g.config.syftPin(); ok && file == g.config.PinFile(name) {
+		return true
+	}
 	for _, n := range g.Nodes {
 		for _, name := range n.pins {
 			if file == g.config.PinFile(name) {

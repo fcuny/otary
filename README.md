@@ -6,7 +6,7 @@ It gives each image a hash of everything that its build can see: the instruction
 
 An otary is an eared seal. It's also a notary who lost a letter.
 
-**Status:** experiment. `otary plan`, `otary build` and `otary pin` exist. The config and the hashes can still change.
+**Status:** experiment. `otary plan`, `otary build`, `otary sbom` and `otary pin` exist. The config and the hashes can still change.
 
 ## Quick start
 
@@ -138,7 +138,63 @@ image.web   built  5e0c1d9a7b42  ghcr.io/example/web:v7
 - **It doesn't push, and doesn't look in a registry.** A new CI runner has no images, so it builds them all. You can keep them in the CI's cache with `podman save`, and use their hash in the key.
 - **It doesn't get newer packages.** A skip gives you the packages of the first build. To get newer ones, first remove the image from Podman, and the ones below it.
 
+## `otary sbom NAME`
+
+Writes the SBOM (software bill of materials) of an image to stdout, in SPDX 2.3 JSON. Tools such as Grype read it.
+
+```console
+$ otary sbom web > web.spdx.json
+$ otary sbom web --image ghcr.io/example/web:v7 > web.spdx.json
+```
+
+| Flag | Meaning |
+|---|---|
+| `--image REF` | The image to look at. The default is the one that `otary build` makes from the working tree. |
+| `-C`, `--repo DIR` | A folder in the repository. The default is the current one. |
+
+Podman has to have the image. `otary` doesn't build it or pull it. It can be for another architecture.
+
+**Use the image that you publish.** If another tool changes the image after `otary build`, such as one that signs it, give the last one with `--image`.
+
+**`otary` can't tell whether `--image` comes from this checkout.** It takes the pins from the working tree. Build the image and write its SBOM from the same commit.
+
+### What it has
+
+- **What [Syft](https://github.com/anchore/syft) finds in the image:** the packages of the distribution, and the programs that say what they are made of. It leaves out the kernel modules, because there are more than a thousand, and keeps the kernel.
+- **The pins** of the image and of the images below it, with their exact version. Syft can't find a program that was compiled and copied in, such as bootc.
+
+A pin is there as a build dependency (`BUILD_DEPENDENCY_OF`), because `otary` can't tell what ends up in the image. A compiler doesn't, and bootc does. `otary` doesn't add a dependency without a pin.
+
+The version of the image is its ID in Podman. That's the digest of its config, and it stays the same when you push the image. The digest in a registry only exists after the push.
+
+Two SBOMs of the same image differ, because each has its time and its own ID.
+
+### The scanner
+
+Syft is a pin too, and `otary` runs it with Podman, without a network. Add it, and name it in `otary.toml`:
+
+```console
+$ otary pin add syft --image ghcr.io/anchore/syft:v1.58.0
+```
+
+```toml
+[sbom]
+syft = "pin.syft.ref"
+```
+
+An update of Syft doesn't change the hash of any image.
+
+### Publishing it
+
+`otary` doesn't push the SBOM or sign it. Tools such as [actions/attest](https://github.com/actions/attest), `cosign` and `oras` do, after you push the image. Give them the digest of the image in the registry, not its tag.
+
 ## `otary.toml`
+
+### `[sbom]`
+
+| Field | Meaning |
+|---|---|
+| `syft` | The [scanner](#the-scanner), as `"pin.NAME.ref"`. Only `otary sbom` needs it. |
 
 ### `[image.NAME]`
 
@@ -487,7 +543,7 @@ A pin proves that you get the same bytes every time. It doesn't prove that they 
 
 ## Next
 
-`otary` should also write the SBOM (software bill of materials) of the images, sign their UKI (unified kernel image), and find the ones that are already in a registry.
+`otary` should also sign the UKI (unified kernel image) of the images, and find the ones that are already in a registry.
 
 ## License
 

@@ -1,4 +1,4 @@
-// Otary says which images need a build and which tests need a run, and why. It also builds the images.
+// Otary says which images need a build and which tests need a run, and why. It also builds the images, and says what is in them.
 package main
 
 import (
@@ -28,6 +28,6 @@ func newCommand() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newPlanCommand(), newBuildCommand(), newPinCommand())
+	root.AddCommand(newPlanCommand(), newBuildCommand(), newSBOMCommand(), newPinCommand())
 	return root
 }
