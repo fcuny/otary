@@ -36,6 +36,7 @@ type Reads struct {
 	Secrets      []string          // the secrets and the SSH agents that it needs
 	NoValue      []string          // the release args without a default
 	Bases        []Base            // the images from elsewhere that its stages start from
+	Platforms    []string          // each --platform of the last stage, and of the stages that it starts from
 	Unpinned     []string          // what can change while all of the above stays the same
 }
 
@@ -102,6 +103,16 @@ func Read(text []byte, o Options) (*Reads, error) {
 	}
 	if err := r.visit(target); err != nil {
 		return nil, err
+	}
+	for i := target; i >= 0; {
+		base, platform, err := r.from(i)
+		if err != nil {
+			return nil, err
+		}
+		if platform != "" {
+			r.reads.Platforms = append(r.reads.Platforms, platform)
+		}
+		i = r.find(base, i)
 	}
 	for _, name := range slices.Concat(slices.Sorted(maps.Keys(r.Args)), r.ReleaseArgs) {
 		if !r.used[name] {
@@ -234,6 +245,21 @@ func (r *reader) unpinned(what string) {
 	}
 }
 
+// from returns what a stage starts from, and its --platform. That's empty for the one of the machine.
+func (r *reader) from(i int) (base, platform string, err error) {
+	s := r.stages[i]
+	if base, err = r.expand(s.BaseName, r.global); err != nil {
+		return "", "", fmt.Errorf("FROM: %w", err)
+	}
+	if platform, err = r.expand(s.Platform, r.global); err != nil {
+		return "", "", fmt.Errorf("FROM --platform: %w", err)
+	}
+	if unknown(platform) {
+		platform = ""
+	}
+	return base, platform, nil
+}
+
 func (r *reader) visit(i int) error {
 	if r.seen[i] {
 		return nil
@@ -246,21 +272,14 @@ func (r *reader) visit(i int) error {
 	}
 	fail := func(what string, err error) error { return fmt.Errorf("stage %s: %s: %w", name, what, err) }
 
-	base, err := r.expand(s.BaseName, r.global)
+	base, platform, err := r.from(i)
 	if err != nil {
-		return fail("FROM", err)
-	}
-	platform, err := r.expand(s.Platform, r.global)
-	if err != nil {
-		return fail("FROM --platform", err)
+		return fmt.Errorf("stage %s: %w", name, err)
 	}
 	if err := r.use(base, i); err != nil {
 		return err
 	}
 	if r.find(base, i) < 0 && base != "scratch" && !slices.Contains(r.Contexts, base) && !strings.HasPrefix(base, "image.") {
-		if unknown(platform) {
-			platform = "" // the one of this machine
-		}
 		r.reads.Bases = append(r.reads.Bases, Base{base, platform})
 	}
 	r.reads.Instructions = append(r.reads.Instructions, "stage "+name, s.SourceCode)

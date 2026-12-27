@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,7 +34,9 @@ func newBuildCommand() *cobra.Command {
 		Use:   "build NAME...",
 		Short: "Build images with Podman, after the images that they need",
 		Long: `Build skips an image that Podman already has with the same hash. Podman only gets
-the files that the hash covers, from the working tree.`,
+the files that the hash covers, from the working tree.
+
+The images are for the architecture of the machine that Podman runs on.`,
 		Example: `  otary build web
   otary build web --release-arg IMAGE_VERSION=7 --tag ghcr.io/example/web:v7`,
 		Args: cobra.MinimumNArgs(1),
@@ -94,6 +97,7 @@ func newRelease(names []string, tag string, args []string) (*release, error) {
 type builder struct {
 	out, log io.Writer
 	release  *release
+	machine  string // the OS and the architecture that Podman builds for, such as linux/arm64
 	tree     *gittree.Tree
 	graph    *plan.Graph
 	seen     map[string]bool
@@ -136,6 +140,9 @@ func (b *builder) run(ctx context.Context, repo string, names []string) error {
 		return err
 	}
 
+	if b.machine, err = b.output(ctx, "info", "--format", "{{.Host.OS}}/{{.Host.Arch}}"); err != nil {
+		return err
+	}
 	for _, name := range names {
 		if err := b.add(ctx, name, b.release != nil); err != nil {
 			return err
@@ -168,10 +175,11 @@ func (b *builder) add(ctx context.Context, name string, release bool) error {
 	if release {
 		s.ref = b.release.tag
 	} else {
-		var err error
-		if s.skip, err = b.exists(ctx, s.ref); err != nil {
+		found, err := b.platform(ctx, s.ref)
+		if err != nil {
 			return err
 		}
+		s.skip = found == b.machine // the hash doesn't cover it
 	}
 	if !s.skip {
 		recipe := s.node.Recipe
@@ -185,6 +193,11 @@ func (b *builder) add(ctx context.Context, name string, release bool) error {
 			}
 			if !given {
 				return fmt.Errorf("%s: ARG %s has no value: give it a default, which can be empty (ARG %s=), or use --release-arg", s.node.Name, arg, arg)
+			}
+		}
+		for _, p := range recipe.Platforms {
+			if osArch(p) != b.machine {
+				return fmt.Errorf("%s: the last stage is for %s, and this machine is %s: Podman would give the image the wrong label", s.node.Name, p, b.machine)
 			}
 		}
 		for _, base := range recipe.Bases {
@@ -204,25 +217,35 @@ func (b *builder) add(ctx context.Context, name string, release bool) error {
 
 var onbuild = regexp.MustCompile(`(?m)^(/bin/sh -c #\(nop\) +)?(ONBUILD .*)`)
 
-// checkBase fails for an image with ONBUILD. Those instructions run in the build that starts from it, and
+// checkBase gets a base image, and fails if it's for another architecture. Podman only warns about that.
+//
+// It also fails for an image with ONBUILD. Those instructions run in the build that starts from it, and
 // they can copy files that the hash doesn't cover. Podman only shows them in the history.
 func (b *builder) checkBase(ctx context.Context, base containerfile.Base) error {
-	if found, err := b.exists(ctx, base.Ref); err != nil {
+	want := cmp.Or(base.Platform, b.machine)
+	found, err := b.platform(ctx, base.Ref)
+	if err != nil {
 		return err
-	} else if !found {
-		args := []string{"pull"}
-		if base.Platform != "" {
-			args = append(args, "--platform", base.Platform)
-		}
-		if err := b.podman(ctx, b.log, append(args, base.Ref)...); err != nil {
+	}
+	if found != osArch(want) {
+		// A pin can have several architectures, and Podman the wrong one of them.
+		if err := b.podman(ctx, b.log, "pull", "--platform", want, base.Ref); err != nil && found == "" {
 			return fmt.Errorf("podman pull: %w", err)
+		} else if err != nil {
+			return fmt.Errorf("%s is for %s, and the build needs %s: podman pull: %w", base.Ref, found, want, err)
+		}
+		// Podman accepts an image that only has another architecture.
+		if found, err = b.platform(ctx, base.Ref); err != nil {
+			return err
+		} else if found != osArch(want) {
+			return fmt.Errorf("%s is for %s, and the build needs %s", base.Ref, found, want)
 		}
 	}
-	var history strings.Builder
-	if err := b.podman(ctx, &history, "image", "inspect", "--format", "{{range .History}}{{println .CreatedBy}}{{end}}", base.Ref); err != nil {
-		return fmt.Errorf("podman image inspect: %w", err)
+	history, err := b.output(ctx, "image", "inspect", "--format", "{{range .History}}{{println .CreatedBy}}{{end}}", base.Ref)
+	if err != nil {
+		return err
 	}
-	if found := onbuild.FindStringSubmatch(history.String()); found != nil {
+	if found := onbuild.FindStringSubmatch(history); found != nil {
 		return fmt.Errorf("%s has %q in its history, and otary can't tell which files it needs", base.Ref, strings.TrimSpace(found[2]))
 	}
 	return nil
@@ -243,7 +266,9 @@ func (b *builder) build(ctx context.Context, s step) error {
 	// Without --no-cache, podman can reuse a layer that has the old value of an arg
 	// (github.com/containers/buildah/issues/5501). Without the next two, it mounts its own files, and
 	// a Containerfile can't remove them.
-	args := []string{"build", "--no-cache", "--no-hostname", "--no-hosts", "--tag", s.ref}
+	//
+	// Without --platform, it uses the copy of a base image that it has, for any architecture.
+	args := []string{"build", "--no-cache", "--no-hostname", "--no-hosts", "--platform", b.machine, "--tag", s.ref}
 	if r.Target != "" {
 		args = append(args, "--target", r.Target)
 	}
@@ -274,6 +299,20 @@ func (b *builder) build(ctx context.Context, s step) error {
 	return nil
 }
 
+// osArch is a platform without its variant: linux/arm64/v8 is linux/arm64.
+func osArch(platform string) string {
+	parts := strings.SplitN(platform, "/", 3)
+	return strings.Join(parts[:min(len(parts), 2)], "/")
+}
+
+// platform returns the OS and the architecture of an image, or nothing if Podman doesn't have it.
+func (b *builder) platform(ctx context.Context, ref string) (string, error) {
+	if found, err := b.exists(ctx, ref); err != nil || !found {
+		return "", err
+	}
+	return b.output(ctx, "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", ref)
+}
+
 func (b *builder) exists(ctx context.Context, ref string) (bool, error) {
 	err := b.podman(ctx, b.log, "image", "exists", ref)
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
@@ -282,6 +321,15 @@ func (b *builder) exists(ctx context.Context, ref string) (bool, error) {
 		return false, fmt.Errorf("podman image exists: %w", err)
 	}
 	return true, nil
+}
+
+// output returns what a podman command prints.
+func (b *builder) output(ctx context.Context, args ...string) (string, error) {
+	var out strings.Builder
+	if err := b.podman(ctx, &out, args...); err != nil {
+		return "", fmt.Errorf("podman %s: %w", args[0], err)
+	}
+	return strings.TrimSpace(out.String()), nil
 }
 
 func (b *builder) podman(ctx context.Context, out io.Writer, args ...string) error {

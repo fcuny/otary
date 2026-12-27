@@ -44,6 +44,8 @@ The test bed is [fcuny/os-images](https://github.com/fcuny/os-images): bootc ima
 | Renovate updates the date of a snapshot, from Debian's list | It's the same pull request as the image, and `otary` needs no job of its own. The date in the tag of the image would be simpler, but security fixes would wait for the next image: up to 61 days for Ubuntu 24.04 |
 | A snapshot's date in the future is an error | Both servers answer it with today's packages, so the hash would stay the same while the packages change |
 | `otary` doesn't write the apt config | It would have to change what the Containerfile does. The README says how |
+| `build` checks the architecture of the base images, and passes `--platform` | Podman uses the copy that it has, for any architecture, and only warns. The flag alone is worse: an image for amd64 only gives x86_64 files with the label `arm64` |
+| The architecture isn't in the hash | `plan` gives the same hashes everywhere. `build` looks at the image itself before it skips it |
 | An image that needs a secret is an error | The hash can't cover the value of a secret. A skip could give an image signed with the old key |
 
 ## Details to get right
