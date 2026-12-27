@@ -1,6 +1,8 @@
 package plan
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +21,9 @@ var pinned = map[string]string{
 	"otary.toml": `
 [pin]
 path = "deps/pins"
+
+[sbom]
+syft = "pin.syft.ref"
 
 [image.base]
 context = "base"
@@ -39,6 +44,7 @@ files = ["deps/pins/registry.json"]
 	"deps/pins/web.json":      `{"type": "release", "repo": "example/web", "files": {"amd64": {"tag": "v1.0.0", "sha256": "` + sumA + `"}, "arm64": {"tag": "v1.0.0", "sha256": "` + sumA + `"}}}`,
 	"deps/pins/packages.json": `{"type": "snapshot", "url": "https://example.com/packages", "date": "20261218T000000Z"}`,
 	"deps/pins/registry.json": `{"type": "image", "image": "example.com/registry", "tag": "2", "digest": "sha256:` + sumA + `"}`,
+	"deps/pins/syft.json":     `{"type": "image", "image": "example.com/syft", "tag": "v1", "digest": "sha256:` + sumA + `"}`,
 	"deps/pins/unused.json":   `{"type": "git", "url": "https://example.com/unused", "tag": "v1.0.0", "commit": "` + commitA + `"}`,
 	"deps/pins/README.md":     "not a pin",
 	"deps/pins/old/tool.json": "not a pin either: Renovate doesn't look in here",
@@ -117,6 +123,10 @@ func TestPinErrors(t *testing.T) {
 		"an invalid pin":         {bump("tool", commitA, "x"), "deps/pins/tool.json: "},
 		"an invalid, unused pin": {bump("unused", commitA, "x"), "deps/pins/unused.json: "},
 		"a bad name":             {map[string]string{"deps/pins/Tool.json": pinned[pinFile("tool")]}, "can't be the name of a pin"},
+		"no pin for Syft":        {map[string]string{pinFile("syft"): ""}, "sbom.syft uses pin.syft, but git has no deps/pins/syft.json"},
+		"Syft without a digest":  {config("pin.syft.ref", "pin.syft.tag"), "use pin.NAME.ref"},
+		"Syft without a pin":     {config("pin.syft.ref", "example.com/syft:v1"), "use pin.NAME.ref"},
+		"Syft in a git pin":      {config("pin.syft.ref", "pin.tool.ref"), "no field ref"},
 		"a release arg":          {config(`args = { BASE`, "release_args = [\"SUM\"]\nargs = { BASE"), "in args and in release_args"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -165,7 +175,7 @@ func TestCheckPins(t *testing.T) {
 
 func TestUsesPin(t *testing.T) {
 	g := graph(t, pinned)
-	for name, want := range map[string]bool{"tool": true, "web": true, "registry": true, "unused": false} {
+	for name, want := range map[string]bool{"tool": true, "web": true, "registry": true, "syft": true, "unused": false} {
 		if got := g.Uses(pinFile(name)); got != want {
 			t.Errorf("%s: got %v", name, got)
 		}
@@ -177,8 +187,22 @@ func TestPinUsers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]string{"tool": "image.base image.keys test.all", "web": "image.web test.all", "registry": "test.web test.all", "too": "test.all"} {
+	for name, want := range map[string]string{"tool": "image.base image.keys test.all", "web": "image.web test.all", "registry": "test.web test.all", "syft": "test.all sbom", "too": "test.all"} {
 		if got := strings.Join(NewPartial(gittree.FromMap(pinned), config).PinUsers(name), " "); got != want {
+			t.Errorf("%s: got %q, want %q", name, got, want)
+		}
+	}
+}
+
+// The SBOM has the pins of the images below too, and the ones that a build can read as a file.
+func TestImagePins(t *testing.T) {
+	files := withPins(map[string]string{
+		"otary.toml":        pinned["otary.toml"] + "\n[image.top]\ncontext = \"top\"\nargs = { WEB = \"image.web\" }\ncontexts = { pins = [\"deps/pins/registry.json\"], other = [\"deps/pins/unused.json\"] }\n",
+		"top/Containerfile": "ARG WEB\nFROM ${WEB}\nCOPY --from=pins registry.json /\n",
+	})
+	g := graph(t, files)
+	for name, want := range map[string]string{"base": "debian packages tool", "web": "debian packages tool web", "top": "debian packages registry tool web"} {
+		if got := strings.Join(slices.Sorted(maps.Keys(g.ImagePins(name))), " "); got != want {
 			t.Errorf("%s: got %q, want %q", name, got, want)
 		}
 	}
@@ -189,7 +213,7 @@ func TestOldVersionWithoutPins(t *testing.T) {
 	for name, changes := range map[string]map[string]string{
 		"no pin":     {pinFile("tool"): ""},
 		"a bad pin":  bump("tool", commitA, "x"),
-		"no section": {"otary.toml": strings.NewReplacer("[pin]\npath = \"deps/pins\"", "", "pin.tool.tag", "v1.0.0", "pin.tool.commit", commitB, "pin.packages.date", "20261218T000000Z", "pin.debian.ref", "example.com/debian", "pin.web.version", "1", "pin.web.sha256.arm64", "x").Replace(pinned["otary.toml"])},
+		"no section": {"otary.toml": strings.NewReplacer("[pin]\npath = \"deps/pins\"", "", "[sbom]\nsyft = \"pin.syft.ref\"", "", "pin.tool.tag", "v1.0.0", "pin.tool.commit", commitB, "pin.packages.date", "20261218T000000Z", "pin.debian.ref", "example.com/debian", "pin.web.version", "1", "pin.web.sha256.arm64", "x").Replace(pinned["otary.toml"])},
 	} {
 		t.Run(name, func(t *testing.T) {
 			files := withPins(changes)

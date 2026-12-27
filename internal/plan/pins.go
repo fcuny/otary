@@ -26,8 +26,8 @@ func pinRef(value string) (name, field string, ok bool) {
 // PinFile is the path of a pin in the repository.
 func (c *Config) PinFile(name string) string { return path.Join(c.Pin.Path, name+".json") }
 
-// PinUsers lists the images and the tests that use a pin, in the order of the config. The config
-// already says most of it, also for an image that can't be read.
+// PinUsers lists the images and the tests that use a pin, in the order of the config, and then sbom.
+// The config already says most of it, also for an image that can't be read.
 func (g *Graph) PinUsers(name string) []string {
 	c := g.config
 	file := c.PinFile(name)
@@ -57,7 +57,52 @@ func (g *Graph) PinUsers(name string) []string {
 			users = append(users, user)
 		}
 	}
+	if syft, ok := c.syftPin(); ok && syft == name {
+		users = append(users, "sbom")
+	}
 	return users
+}
+
+// syftPin is the name of the pin for Syft, if the config has one.
+func (c *Config) syftPin() (name string, ok bool) {
+	if c.SBOM == nil {
+		return "", false
+	}
+	name, _, ok = pinRef(c.SBOM.Syft)
+	return name, ok
+}
+
+// Syft is the image that finds the packages of the other images.
+func (g *Graph) Syft() (string, error) {
+	if g.config.SBOM == nil {
+		return "", fmt.Errorf("the config doesn't say which Syft to use: add syft = \"pin.NAME.ref\" to [sbom]")
+	}
+	const field = "sbom.syft"
+	args, err := g.args(Image{Args: map[string]string{field: g.config.SBOM.Syft}})
+	return args[field], err
+}
+
+// ImagePins returns the pins that go in the build of an image, and in the ones of the images below it.
+func (g *Graph) ImagePins(image string) map[string]*pin.Pin {
+	used := map[string]*pin.Pin{}
+	images := []string{image}
+	for i := 0; i < len(images); i++ {
+		n := g.Nodes[imagePrefix+images[i]]
+		for _, name := range n.pins {
+			used[name] = g.pins[name]
+		}
+		for name, p := range g.pins {
+			if _, ok := n.Inputs[Input{kindFile, g.config.PinFile(name)}]; ok { // a script can read it
+				used[name] = p
+			}
+		}
+		for in := range n.Inputs {
+			if in.Kind == kindImage && !slices.Contains(images, in.Name) {
+				images = append(images, in.Name)
+			}
+		}
+	}
+	return used
 }
 
 // HasPin says whether git has the file of a pin, even one that can't be read.

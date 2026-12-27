@@ -12,6 +12,7 @@ import (
 // Config is otary.toml: the images of a repository, and the tests that use them.
 type Config struct {
 	Pin    *PinConfig       `toml:"pin"`
+	SBOM   *SBOMConfig      `toml:"sbom"`
 	Images map[string]Image `toml:"image"`
 	Tests  map[string]Test  `toml:"test"`
 
@@ -21,6 +22,11 @@ type Config struct {
 // PinConfig says where the pins are.
 type PinConfig struct {
 	Path string `toml:"path"`
+}
+
+// SBOMConfig says what finds the packages of an image.
+type SBOMConfig struct {
+	Syft string `toml:"syft"` // pin.NAME.ref
 }
 
 // Image is how to build one image.
@@ -52,7 +58,7 @@ func ParseConfig(text []byte) (*Config, error) {
 	}
 	seen := map[string]bool{}
 	for _, key := range md.Keys() {
-		if len(key) < 2 || key[0] == "pin" {
+		if len(key) < 2 || key[0] == "pin" || key[0] == "sbom" {
 			continue
 		}
 		if name := key[0] + "." + key[1]; !seen[name] {
@@ -63,6 +69,13 @@ func ParseConfig(text []byte) (*Config, error) {
 	if c.Pin != nil {
 		if p := c.Pin.Path; p == "" || p != path.Clean(p) || p == "." || path.IsAbs(p) || p == ".." || strings.HasPrefix(p, "../") {
 			return nil, fmt.Errorf("pin.path is %q: it has to be a folder of the repository", p)
+		}
+	}
+	if c.SBOM != nil {
+		if name, field, ok := pinRef(c.SBOM.Syft); !ok || name == "" || field != "ref" {
+			return nil, fmt.Errorf("sbom.syft is %q: use pin.NAME.ref", c.SBOM.Syft)
+		} else if c.Pin == nil {
+			return nil, fmt.Errorf("sbom.syft uses a pin, but there is no [pin] section")
 		}
 	}
 	for name, image := range c.Images {

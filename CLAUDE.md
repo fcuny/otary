@@ -46,6 +46,11 @@ The test bed is [fcuny/os-images](https://github.com/fcuny/os-images): bootc ima
 | `otary` doesn't write the apt config | It would have to change what the Containerfile does. The README says how |
 | `build` checks the architecture of the base images, and passes `--platform` | Podman uses the copy that it has, for any architecture, and only warns. The flag alone is worse: an image for amd64 only gives x86_64 files with the label `arm64` |
 | The architecture isn't in the hash | `plan` gives the same hashes everywhere. `build` looks at the image itself before it skips it |
+| `sbom` runs Syft, and adds the pins | Syft finds every Debian package of `os-images`, but not bootc: a compiled program doesn't say what it is. The pins have its commit |
+| The pins are build dependencies in the SBOM | `otary` can't tell which ones end up in the image |
+| `sbom` is a command of its own, for any image that Podman has | `build` skips images, and `scripts/bootc/seal` adds packages after it. The SBOM has to be of the image that gets published |
+| Syft runs as a pinned image, without a network | It's a big library with many dependencies, and it reads what we don't trust |
+| The SBOM has the image ID, not a digest | Syft gives the digest of the archive that it reads. No registry has that one |
 | An image that needs a secret is an error | The hash can't cover the value of a secret. A skip could give an image signed with the old key |
 
 ## Details to get right
@@ -81,9 +86,9 @@ Stop after each step, so that Franck can review it.
 1. **`plan`.** Done.
 2. **`pin`.** Done. `init`, `add`, `list` and `remove` for git, image and release pins, and the pins in `plan`.
 3. **`build`.** Done. It builds images with Podman, with their pins and their parents.
-4. **The pins of `os-images`,** on its `otary` branch, with the changes to its CI. This needs `build`.
-5. **Snapshot pins.** Done in `otary`. Next, use them in `os-images`.
-6. **The SBOM.** To design.
+4. **The pins of `os-images`,** with the changes to its CI. Done.
+5. **Snapshot pins.** Done, in `otary` and `os-images`.
+6. **The SBOM.** Done in `otary`. Next, use it in `os-images`, with `cargo auditable` for bootc.
 7. **Signing the UKI.** To design.
 
 ## Open questions
