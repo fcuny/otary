@@ -36,7 +36,7 @@ The test bed is [fcuny/os-images](https://github.com/fcuny/os-images): bootc ima
 | A moved tag is an error, accepted in the pin itself | Renovate proposes it like any other update. A flag would have to stay in the CI, or fail again after the merge |
 | `build` comes right after the pins, with no `export` command | The scripts call `podman build` themselves. `export` would only live until `build` replaces them |
 | Podman only gets the files that the hash covers, from git | `podman build` reads the folder on disk. An ignored file went into an image, and `plan` said `skip` |
-| `build` uses `--no-cache` | Buildah can reuse a layer with the old value of an arg, when no later `RUN` of the stage uses it. The old image would get the new hash. The bug is [containers/buildah#5501](https://github.com/containers/buildah/issues/5501) |
+| `build` uses `--no-cache` | Buildah can reuse a layer with the old value of an arg, when no later `RUN` of the stage uses it. The old image would get the new hash. The bug is [podman-container-tools/buildah#5501](https://github.com/podman-container-tools/buildah/issues/5501) |
 | Images stay in Podman's storage, with the hash as their tag | With a registry, an image that nobody changes would never get its security updates. The snapshot pins fix that, so they come first |
 | Only the default of a release arg counts in the hash | `build` uses the default. A release image has another value, so it never gets a hash as its tag |
 | `build` refuses a file that git converts | Its blob isn't what a checkout has. A filter needs the setup of the machine, so its output isn't in the hash |

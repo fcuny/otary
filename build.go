@@ -264,7 +264,7 @@ func (b *builder) build(ctx context.Context, s step) error {
 	r := s.node.Recipe
 
 	// Without --no-cache, podman can reuse a layer that has the old value of an arg
-	// (github.com/containers/buildah/issues/5501). Without the next two, it mounts its own files, and
+	// (github.com/podman-container-tools/buildah/issues/5501). Without the next two, it mounts its own files, and
 	// a Containerfile can't remove them.
 	//
 	// Without --platform, it uses the copy of a base image that it has, for any architecture.

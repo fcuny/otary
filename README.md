@@ -1,12 +1,13 @@
 # otary
 
+> [!NOTE]
+> **`otary` was an experiment, and it's over.** We learned what we needed from it. This repository is archived: it stays public, but nobody maintains it.
+
 `otary` builds bootc images from Containerfiles, and only the ones that changed.
 
 It gives each image a hash of everything that its build can see: the instructions, the build args, the files that it copies and the images below it. It gives each test suite a hash too. When a hash is the same as before, there is nothing to build or to test.
 
 An otary is an eared seal. It's also a notary who lost a letter.
-
-**Status:** experiment. `otary plan`, `otary build`, `otary sbom` and `otary pin` exist. The config and the hashes can still change.
 
 ## Quick start
 
@@ -94,7 +95,7 @@ The last column is the name of the image in Podman. These lines go to stdout, an
 
 - The modes are the ones that git has: 755 for a file that is executable, 644 for the others, and 755 for folders.
 - The args are the ones of `otary.toml`, with the values of the pins. An arg that is another image gets the name of that image in Podman.
-- **`otary` always uses `--no-cache`,** so Podman runs every step of an image that changed. It has [a bug](https://github.com/containers/buildah/issues/5501) that can reuse a layer with the old value of an arg. That would store the old image under the new hash. If a step takes long, put it in an image of its own, as a stage with a `target`.
+- **`otary` always uses `--no-cache`,** so Podman runs every step of an image that changed. It has [a bug](https://github.com/podman-container-tools/buildah/issues/5501) that can reuse a layer with the old value of an arg. That would store the old image under the new hash. If a step takes long, put it in an image of its own, as a stage with a `target`.
 - `otary` always uses `--no-hostname` and `--no-hosts`. Otherwise, Podman mounts its own `/etc/hostname` and `/etc/hosts`, and a Containerfile can't remove them.
 
 **On a Mac, some images don't build.** Podman 6.2 loses `--no-hostname` on the way to its VM, so a step that removes `/etc/hostname` fails with "Device or resource busy". Build these images on Linux.
@@ -540,10 +541,6 @@ https://snapshot.ubuntu.com/ubuntu/20261225T202854Z	priority:2
 ### What a pin proves
 
 A pin proves that you get the same bytes every time. It doesn't prove that they were good the first time. If a project signs its releases, check the signature when you review an update.
-
-## Next
-
-`otary` should also sign the UKI (unified kernel image) of the images, and find the ones that are already in a registry.
 
 ## License
 
